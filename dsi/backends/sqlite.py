@@ -5,6 +5,7 @@ from datetime import datetime
 import textwrap
 import pandas as pd
 from sqlglot import parse_one, exp
+import os
 
 from collections import OrderedDict
 from dsi.backends.filesystem import Filesystem
@@ -52,6 +53,13 @@ class Sqlite(Filesystem):
                                 "ROW", "ROWS", "SAVEPOINT", "SELECT", "SET", "TABLE", "TEMP", "TEMPORARY", "THEN", "TIES", "TO", "TRANSACTION", 
                                 "TRIGGER", "UNBOUNDED", "UNION", "UNIQUE", "UPDATE", "USING", "VACUUM", "VALUES", "VIEW", "VIRTUAL", "WHEN", 
                                 "WHERE", "WINDOW", "WITH", "WITHOUT"]
+
+
+
+    def validate_connection(self):
+        if os.path.getsize(self.filename) > 100:
+            return True
+        return False
 
 
 
@@ -363,13 +371,12 @@ class Sqlite(Filesystem):
 
         check_sql_result = self.check_sql(query, "sqlite")
         if isinstance(check_sql_result, bool) and not check_sql_result:
-            operators = ['==', '!=', '>=', '<=', '=', '<', '>', "~", "~~"]
             # if no operators, fall back to find_cell
-            if not any(op in query for op in operators) and not re.search(r"\([^)]*\)", query):
+            if not any(op in query for op in self.operators) and not re.search(r"\([^)]*\)", query):
                 return self.find_cell(query, row=True)
 
             # if operator, then do find_relation
-            column_name, relation = self.check_relational_query(query, operators)
+            column_name, relation = self.check_relational_query(query)
             return self.find_relation(column_name, relation, original_query=query)
         elif isinstance(check_sql_result, tuple) and not check_sql_result[0]:
             raise ValueError(check_sql_result[1])
