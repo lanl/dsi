@@ -1021,6 +1021,7 @@ class RCSBPDB(Webserver):
                     str(value),
                     case=False,
                     na=False,
+                    regex=False,
                 )
             ]
         if operator == "range":
