@@ -155,12 +155,9 @@ class RCSBPDB(Webserver):
                 "Create the backend first, then call query_artifacts({...})."
             )
 
-        if "url" in kwargs:
-            raise ValueError("RCSBPDB uses the fixed RCSB API endpoints; url is not supported.")
-
         self.validate_error_msg = None
-        self.verify = kwargs.get("verify", True)
-        self.session = self._create_session(retries=kwargs.get("retries", 3))
+        self.verify = True        
+        self.session = self._create_session(retries=3)
 
         # Each cached table is an ordered mapping of column names to values.
         self._cache: OrderedDict[str, OrderedDict[str, list[Any]]] = OrderedDict()
@@ -419,6 +416,50 @@ class RCSBPDB(Webserver):
 
         extracted = self._extract_tables(results)
         table_name = self._resource_table_name(results)
+        
+        if extracted["resources"]:
+            candidates = pd.DataFrame(
+                extracted["resources"],
+                columns=self.RESOURCE_SCHEMA,
+            )
+            candidates.attrs["table_name"] = table_name
+
+            url_checks = self.validate_urls(candidates)
+
+            # A request failure or temporary server error does not prove a
+            # URL is permanently invalid. Stop the query instead of silently
+            # returning an incomplete resource table.
+            uncertain_checks = [
+                check
+                for check in url_checks
+                if (
+                    check["error"] not in (None, "missing_url")
+                    or check["status_code"] in (401, 403, 408, 429)
+                    or (
+                        check["status_code"] is not None
+                        and check["status_code"] >= 500
+                    )
+                )
+            ]
+
+            if uncertain_checks:
+                raise ConnectionError(
+                    "Could not reliably validate one or more RCSB resource "
+                    "URLs. The resource query was not cached. "
+                    "Please retry the query."
+                )
+
+            valid_row_numbers = {
+                check["row_num"]
+                for check in url_checks
+                if check["is_valid"]
+            }
+
+            extracted["resources"] = [
+                row
+                for index, row in enumerate(extracted["resources"])
+                if index in valid_row_numbers
+            ]
 
         if extracted["resources"] or not extracted["errors"]:
             if extracted["resources"] and extracted["errors"]:
@@ -1057,53 +1098,169 @@ class RCSBPDB(Webserver):
             return value_str
 
     def get_schema(self) -> str:
-        """Describe supported RCSBPDB queries and their return types."""
+        """Describe RCSBPDB query inputs, results, and cache behavior."""
         return """
-RCSBPDB webserver query schema
+RCSBPDB webserver query guide
+=============================
 
 Initialization
 --------------
-RCSBPDB() validates the RCSB connection and creates an empty OrderedDict cache.
-Initialization does not search for PDB entries or retrieve resource tables.
-Connection validation does make a request to the RCSB Data API.
+RCSBPDB() opens an HTTP session, validates the RCSB Data API connection,
+and creates an empty OrderedDict cache.
 
-Each dictionary query returns one pandas DataFrame and saves one ordered
-column-oriented table in the cache. The result's attrs['table_name'] gives the
-cached table name. Repeating a query with the same table name replaces that
-table; tables with other names remain available. Use list(), get_table(),
-display(), and summary() to explore cached tables.
+Initialization does not search for PDB entries and does not retrieve
+resource tables.
 
-Cached-data exploration
------------------------
-query_artifacts("text") searches cached rows and returns a list of DSI
-ValueObjects. query_artifacts("column = value") filters cached rows using
-find_relation() and also returns a list of ValueObjects. These string queries
-do not search the remote RCSB API.
 
-Tier 1: dataset discovery
--------------------------
-Example: query_artifacts({"keywords": "hemoglobin", "limit": 5})
-Search filters include keywords, authors, and experimental_method. limit and
-start control pagination; return_type is passed to the RCSB Search API.
-Returns one DataFrame of high-level entries, with columns such as dataset_id,
-doi, title, experimental_method and release_date. Resource pointers are not
-loaded at this tier, so resource_count is not populated. The table name is
-pdb_datasets_<query token>. Select dataset_id to retrieve its resources.
+How queries work
+----------------
+Dictionary queries retrieve data from RCSB:
 
-Tier 2: selected PDB entry
---------------------------
-Examples: {"pdb_id": "4HHB"}, {"doi": "10.2210/pdb4hhb/pdb"}, or
-          {"identifiers": ["1CBS", "4HHB"]}.
-Returns one DataFrame of resource metadata and download URLs, including
-dataset_id, name, format, resource_type and download_url. The query does not
-download files. Resource URLs are unverified candidates and may not exist;
-call validate_urls(result.attrs['table_name']) to check them explicitly.
-Cache names start with pdb_resources_ and include resolved PDB IDs.
-If there are errors and no successful rows, an error table is returned instead.
-For mixed successful and failed lookups, the successful table is returned and
-a warning identifies failed entries. Query them individually for error details.
+    result = backend.query_artifacts({...})
+
+Each dictionary query returns one pandas DataFrame and stores one
+column-oriented OrderedDict table in the backend cache.
+
+The returned DataFrame contains its cached table name in:
+
+    result.attrs["table_name"]
+
+Use that name with get_table(), display(), or summary(). Use list() to
+inspect the cached tables.
+
+A later query that produces the same table name replaces that cached table.
+
+
+Tier 1: discover PDB entries
+----------------------------
+Use a search filter to discover entries before selecting one.
+
+Search filters:
+
+    keywords
+        Full-text search. Example: "hemoglobin".
+
+    authors
+        Search authors in the primary citation.
+
+    experimental_method
+        Match an experimental method, such as "X-RAY DIFFRACTION".
+
+Pagination:
+
+    limit
+        Maximum number of results requested. Default: 10.
+
+    start
+        Starting result offset. Default: 0.
+
+Search API option:
+
+    return_type
+        The identifier type requested from the RCSB Search API.
+        The default is "entry". The PDB backend's discovery workflow is
+        designed for entry identifiers, so users should normally leave
+        this option at its default.
+
+Examples:
+
+    backend.query_artifacts(
+        {"keywords": "hemoglobin", "limit": 5}
+    )
+
+    backend.query_artifacts(
+        {"experimental_method": "X-RAY DIFFRACTION", "limit": 5}
+    )
+
+Return:
+    One DataFrame of high-level PDB entry metadata. Columns include
+    dataset_id, doi, title, description, experimental_method, release_date,
+    revision_date, and raw_metadata.
+
+Cache:
+    One ordered table whose name begins with "pdb_datasets_".
+
+Next step:
+    Select a dataset_id from the results and use it in a Tier 2 query.
+    Resource URLs are not retrieved during Tier 1 discovery.
+
+
+Tier 2: retrieve resources for selected entries
+-----------------------------------------------
+Select one or more PDB IDs or RCSB-style DOIs.
+
+Examples:
+
+    backend.query_artifacts({"pdb_id": "1CBS"})
+
+    backend.query_artifacts({"doi": "10.2210/pdb4hhb/pdb"})
+
+    backend.query_artifacts(
+        {"identifiers": ["1CBS", "10.2210/pdb4hhb/pdb"]}
+    )
+
+Return:
+    One DataFrame of resource metadata and download URLs. Columns include
+    resource_id, dataset_id, name, format, resource_type, and download_url.
+
+URL validation:
+    Candidate resource URLs are checked before the result is returned and
+    cached. Only URLs that pass the check are included. A temporary request
+    failure may cause the query to raise an error rather than silently return
+    an incomplete table.
+
+    The query returns URL pointers; it does not download the files.
+
+Cache:
+    One ordered table whose name begins with "pdb_resources_".
+
+
+Errors
+------
+Invalid identifiers and failed entry lookups are different from invalid
+resource URLs.
+
+If a query produces entry-lookup errors and no successful result, the
+backend returns an error DataFrame and stores it in the cache.
+
+For mixed successful and failed lookups, the backend returns the successful
+table and emits a warning identifying the failed entries. Query a failed
+identifier separately to inspect its error details.
+
+
+Explore cached data with strings
+--------------------------------
+String queries search cached data; they do not make a new RCSB API search.
+
+Examples:
+
+    backend.query_artifacts("hemoglobin")
+
+    backend.query_artifacts("dataset_id = 1CBS")
+
+    backend.query_artifacts("format ~~ pdb")
+
+String queries return lists of DSI ValueObjects. A query with no matches
+returns an empty list and prints a warning.
+
+
+Other operations
+----------------
+    backend.list()
+        List cached tables.
+
+    backend.get_table(table_name)
+        Return one cached table as a DataFrame.
+
+    backend.display(table_name)
+        Preview a cached table.
+
+    backend.summary(table_name)
+        Summarize one cached table.
+
+    backend.close()
+        Close the HTTP session and clear the cache.
 """.strip()
-
 
     def num_tables(self):
         table_count = len(self._cache)
@@ -1112,59 +1269,119 @@ a warning identifies failed entries. Query them individually for error details.
             print(f"Database now has {table_count} tables")
         else:
             print(f"Database now has {table_count} table")
+    
+    def _check_resource_url(self, url: str) -> dict[str, Any]:
+        """
+        Check whether one resource URL is reachable.
 
-    def validate_urls(self, table_name: str, url_column: str = "download_url", **kwargs):
-        """Check URLs in a named cached table; queries do not check them."""
-        rows = self.get_table(table_name)
+        Returns a dictionary with:
+        - is_valid: True when the server returns a successful response.
+        - status_code: final HTTP response code, if available.
+        - method_used: HEAD or GET_STREAM.
+        - error: request error or missing URL description, if any.
+        """
+        result = {
+            "is_valid": False,
+            "status_code": None,
+            "method_used": None,
+            "error": None,
+        }
+
+        if not isinstance(url, str) or not url.strip():
+            result["error"] = "missing_url"
+            return result
+
+        response = None
+
+        try:
+            response = self.session.head(
+                url,
+                allow_redirects=True,
+                timeout=self.REQUEST_TIMEOUT,
+                verify=self.verify,
+            )
+
+            result["status_code"] = response.status_code
+            result["method_used"] = "HEAD"
+
+            # Some servers do not support HEAD or respond differently to it.
+            # Try a streamed GET before treating the URL as unavailable.
+            if not 200 <= response.status_code < 400:
+                response.close()
+
+                response = self.session.get(
+                    url,
+                    stream=True,
+                    allow_redirects=True,
+                    timeout=self.REQUEST_TIMEOUT,
+                    verify=self.verify,
+                )
+
+                result["status_code"] = response.status_code
+                result["method_used"] = "GET_STREAM"
+
+            result["is_valid"] = 200 <= response.status_code < 400
+
+        except requests.RequestException as exc:
+            result["error"] = str(exc)
+
+        finally:
+            if response is not None:
+                response.close()
+
+        return result
+
+    def validate_urls(
+        self,
+        table_name: str | pd.DataFrame,
+        url_column: str = "download_url",
+        **kwargs,
+    ):
+        """
+        Validate URLs in a cached table or in a candidate DataFrame.
+
+        Parameters
+        ----------
+        table_name : str or pandas.DataFrame
+            Name of an existing cached table, or a candidate DataFrame
+            that has not yet been added to the cache.
+
+        url_column : str, optional
+            Column containing the resource URLs.
+
+        Returns
+        -------
+        list[dict]
+            One validation result per row. Each result contains the row
+            index, URL, validity, HTTP status, method, and any request error.
+        """
+        if isinstance(table_name, pd.DataFrame):
+            rows = table_name
+            result_table_name = rows.attrs.get("table_name")
+        else:
+            rows = self.get_table(table_name)
+            result_table_name = table_name
+
+        if url_column not in rows.columns:
+            raise ValueError(
+                f"URL column '{url_column}' was not found in the table."
+            )
+
         results = []
 
-        for idx, row in rows.iterrows():
+        for index, row in rows.iterrows():
             url = row.get(url_column)
-            is_valid = False
-            status_code = None
-            error = None
-            method_used = None
-
-            try:
-                if not isinstance(url, str) or not url.strip():
-                    error = "missing_url"
-                else:
-                    response = self.session.head(
-                        url,
-                        allow_redirects=True,
-                        timeout=self.REQUEST_TIMEOUT,
-                        verify=self.verify,
-                    )
-                    status_code = response.status_code
-                    method_used = "HEAD"
-
-                    if not (200 <= status_code < 400):
-                        response.close()
-                        response = self.session.get(
-                            url,
-                            stream=True,
-                            allow_redirects=True,
-                            timeout=self.REQUEST_TIMEOUT,
-                            verify=self.verify,
-                        )
-                        status_code = response.status_code
-                        method_used = "GET_STREAM"
-
-                    is_valid = 200 <= status_code < 400
-                    response.close()
-
-            except Exception as exc:
-                error = str(exc)
+            check = self._check_resource_url(url)
 
             results.append(
                 {
-                    "row_num": idx,
-                    "table_name": table_name,
+                    "row_num": index,
+                    "table_name": result_table_name,
                     "url": url,
-                    "is_valid": is_valid,
-                    "status_code": status_code,
-                    "method_used": method_used,
-                    "error": error,
+                    "is_valid": check["is_valid"],
+                    "status_code": check["status_code"],
+                    "method_used": check["method_used"],
+                    "error": check["error"],
                 }
             )
 
@@ -1192,18 +1409,12 @@ a warning identifies failed entries. Query them individually for error details.
             )
 
         if isinstance(query, str):
-            operators = ["==", "!=", ">=", "<=", "=", "<", ">", "~", "~~"]
-
-            if not any(operator in query for operator in operators) and not re.search(
-                r"\([^)]*\)",
-                query,
-            ):
+            if not any(
+                operator in query for operator in self.operators
+            ) and not re.search(r"\([^)]*\)", query):
                 matches = self.find_cell(query, row=True)
             else:
-                column_name, relation = self.check_relational_query(
-                    query,
-                    operators,
-                )
+                column_name, relation = self.check_relational_query(query)
                 matches = self.find_relation(column_name, relation)
 
             if not matches:
