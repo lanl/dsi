@@ -62,9 +62,28 @@ def mock_post_json(self, endpoint, payload):
 
 @pytest.fixture(autouse=True)
 def mocked_rcsb(monkeypatch):
-    """Keep all tests deterministic and offline."""
+    """Keep RCSB API and URL requests deterministic and offline."""
+
+    class FakeURLResponse:
+        status_code = 200
+        headers = {"content-type": "application/octet-stream"}
+
+        def close(self):
+            pass
+
     monkeypatch.setattr(RCSBPDB, "_request", mock_request)
     monkeypatch.setattr(RCSBPDB, "_post_json", mock_post_json)
+
+    monkeypatch.setattr(
+        requests.Session,
+        "head",
+        lambda *args, **kwargs: FakeURLResponse(),
+    )
+    monkeypatch.setattr(
+        requests.Session,
+        "get",
+        lambda *args, **kwargs: FakeURLResponse(),
+    )
 
 
 @pytest.fixture
@@ -163,6 +182,29 @@ def test_query_artifacts_discovery_returns_one_dataframe_and_caches_it(backend):
     assert backend.get_table("pdb_datasets_hemoglobin").equals(result)
     assert result["resource_count"].isna().all()
 
+def test_query_artifacts_handles_sql_style_apostrophe(backend):
+    backend._cache["sample"] = OrderedDict(
+        [
+            ("title", ["O'Brien", "Other"]),
+        ]
+    )
+
+    matches = backend.query_artifacts("title = 'O''Brien'")
+
+    assert len(matches) == 1
+    assert matches[0].value == ["O'Brien"]
+
+def test_query_artifacts_contains_treats_dot_as_literal(backend):
+    backend._cache["sample"] = OrderedDict(
+        [
+            ("title", ["protein.a", "proteinXa"]),
+        ]
+    )
+
+    matches = backend.query_artifacts("title ~~ 'protein.a'")
+
+    assert len(matches) == 1
+    assert matches[0].value == ["protein.a"]
 
 def test_query_artifacts_selected_entry_returns_resources_and_retains_discovery(backend):
     discovery = backend.query_artifacts({"keywords": "hemoglobin", "limit": 2})
@@ -455,16 +497,75 @@ def test_validate_urls_uses_selected_resource_table(backend, monkeypatch):
     assert all(check["is_valid"] for check in checks)
 
 
-def test_resource_query_does_not_validate_candidate_urls(backend, monkeypatch):
-    def fail_if_called(*args, **kwargs):
-        raise AssertionError("Tier 2 must not validate each resource URL")
+def test_tier2_returns_and_caches_only_valid_urls(backend, monkeypatch):
+    checked_urls = []
 
-    monkeypatch.setattr(backend.session, "head", fail_if_called)
-    monkeypatch.setattr(backend.session, "get", fail_if_called)
-    resources = backend.query_artifacts({"pdb_id": "1CBS"})
-    assert not resources.empty
-    assert resources["download_url"].notna().all()
+    def check_url(url):
+        checked_urls.append(url)
 
+        # Accept only the first candidate URL.
+        valid = len(checked_urls) == 1
+
+        return {
+            "is_valid": valid,
+            "status_code": 200 if valid else 404,
+            "method_used": "HEAD",
+            "error": None,
+        }
+
+    monkeypatch.setattr(backend, "_check_resource_url", check_url)
+
+    result = backend.query_artifacts({"pdb_id": "1CBS"})
+
+    assert len(checked_urls) > 1
+    assert len(result) == 1
+    assert result.iloc[0]["download_url"] == checked_urls[0]
+
+    table_name = result.attrs["table_name"]
+    cached = backend.get_table(table_name)
+
+    assert cached["download_url"].tolist() == [checked_urls[0]]
+
+def test_tier2_caches_empty_table_when_all_urls_invalid(
+    backend,
+    monkeypatch,
+):
+    def check_url(url):
+        return {
+            "is_valid": False,
+            "status_code": 404,
+            "method_used": "HEAD",
+            "error": None,
+        }
+
+    monkeypatch.setattr(backend, "_check_resource_url", check_url)
+
+    result = backend.query_artifacts({"pdb_id": "1CBS"})
+
+    assert result.empty
+
+    table_name = result.attrs["table_name"]
+    assert table_name in backend._cache
+    assert backend.get_table(table_name).empty
+
+def test_tier2_does_not_cache_when_url_validation_is_uncertain(
+    backend,
+    monkeypatch,
+):
+    def check_url(url):
+        return {
+            "is_valid": False,
+            "status_code": None,
+            "method_used": "HEAD",
+            "error": "connection timed out",
+        }
+
+    monkeypatch.setattr(backend, "_check_resource_url", check_url)
+
+    with pytest.raises(ConnectionError, match="Could not reliably validate"):
+        backend.query_artifacts({"pdb_id": "1CBS"})
+
+    assert backend._cache == OrderedDict()
 
 def test_mixed_identifier_query_warns_and_returns_successful_resources(backend):
     with pytest.warns(UserWarning, match="NOT_A_PDB_ID"):
