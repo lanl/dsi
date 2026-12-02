@@ -1529,7 +1529,7 @@ Other operations
         Notes
         -----
         String matching is case-insensitive and supports partial matches.
-        Row numbers start at 1, consistent with SQLite's ValueObjects.
+        Row numbers are zero-based indexes within each cached table.
         """
         matches = []
 
@@ -1590,7 +1590,7 @@ Other operations
                     value_object = self.ValueObject()
                     value_object.t_name = table_name
                     value_object.c_name = [column]
-                    value_object.row_num = int(row_index) + 1
+                    value_object.row_num = int(row_index)
                     value_object.value = cell
                     value_object.type = "cell"
                     matches.append(value_object)
@@ -1599,7 +1599,7 @@ Other operations
                     value_object = self.ValueObject()
                     value_object.t_name = table_name
                     value_object.c_name = columns
-                    value_object.row_num = int(row_index) + 1
+                    value_object.row_num = int(row_index)
                     value_object.value = row_data.tolist()
                     value_object.type = "row"
                     matches.append(value_object)
@@ -1661,7 +1661,7 @@ Other operations
                 value_object = self.ValueObject()
                 value_object.t_name = table_name
                 value_object.c_name = list(dataframe.columns)
-                value_object.row_num = int(index) + 1
+                value_object.row_num = int(index)
                 value_object.value = row.tolist()
                 value_object.type = "relation"
                 matches.append(value_object)

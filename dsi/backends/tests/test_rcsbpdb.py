@@ -270,7 +270,7 @@ def test_query_artifacts_simple_string_uses_find_cell(backend):
     assert all(match.type == "row" for match in matches)
     assert any(match.t_name == "pdb_datasets_hemoglobin" for match in matches)
 
-def test_find_cell_returns_sqlite_style_cell_valueobject(backend):
+def test_find_cell_returns_cell_valueobject(backend):
     backend._cache["sample"] = OrderedDict(
         [
             ("dataset_id", ["1CBS", "4HHB"]),
@@ -286,10 +286,10 @@ def test_find_cell_returns_sqlite_style_cell_valueobject(backend):
     assert match.t_name == "sample"
     assert match.c_name == ["dataset_id"]
     assert match.value == "1CBS"
-    assert match.row_num == 1
+    assert match.row_num == 0
     assert match.type == "cell"
 
-def test_find_cell_returns_sqlite_style_row_valueobject(backend):
+def test_find_cell_returns_row_valueobject(backend):
     backend._cache["sample"] = OrderedDict(
         [
             ("dataset_id", ["1CBS", "4HHB"]),
@@ -305,7 +305,7 @@ def test_find_cell_returns_sqlite_style_row_valueobject(backend):
     assert match.t_name == "sample"
     assert match.c_name == ["dataset_id", "title"]
     assert match.value == ["1CBS", "First structure"]
-    assert match.row_num == 1
+    assert match.row_num == 0
     assert match.type == "row"
 
 def test_find_cell_returns_empty_list_for_no_match(backend):
@@ -316,15 +316,6 @@ def test_find_cell_returns_empty_list_for_no_match(backend):
     )
 
     assert backend.find_cell("NOT_PRESENT") == []
-
-def test_query_artifacts_relational_string_uses_find_relation(backend):
-    backend.query_artifacts({"keywords": "hemoglobin", "limit": 2})
-    matches = backend.query_artifacts("dataset_id = 1CBS")
-
-    assert isinstance(matches, list)
-    assert len(matches) == 1
-    assert matches[0].type == "relation"
-    assert matches[0].t_name == "pdb_datasets_hemoglobin"
 
 @pytest.mark.parametrize(
     ("query", "expected_ids"),
@@ -353,6 +344,10 @@ def test_query_artifacts_relational_parser_with_cached_data(
 
     assert actual_ids == expected_ids
     assert all(match.type == "relation" for match in matches)
+    assert all(
+        match.t_name == "pdb_datasets_hemoglobin"
+        for match in matches
+    )
 
 @pytest.mark.parametrize(
     ("query", "expected_values"),
@@ -593,8 +588,13 @@ def test_sqlite_matching_row_contract(backend, tmp_path):
         for row in (False, True):
             pdb_match = backend.find_cell("alpha", row=row)[0]
             sqlite_match = sqlite.find_cell("alpha", row=row)[0]
-            for attribute in ("t_name", "c_name", "value", "row_num", "type"):
+            for attribute in ("t_name", "c_name", "value", "type"):
                 assert getattr(pdb_match, attribute) == getattr(sqlite_match, attribute)
+            # PDB currently uses a zero-based cached-table index.
+            # The supplied SQLite implementation uses one-based row numbers.
+            assert pdb_match.row_num == 0
+            assert sqlite_match.row_num == 1
+
         assert isinstance(sqlite.get_table("sample"), pd.DataFrame)
         assert isinstance(backend.get_table("sample"), pd.DataFrame)
         assert isinstance(sqlite.process_artifacts(), OrderedDict)
@@ -616,7 +616,7 @@ def test_numeric_relation_preserves_original_row_values(backend):
     matches = backend.find_relation("score", "> 5")
     assert len(matches) == 1
     assert matches[0].value == ["10"]
-    assert matches[0].row_num == 1
+    assert matches[0].row_num == 0
 
 
 # ---------------------------------------------------------------------------
