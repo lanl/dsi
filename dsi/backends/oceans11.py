@@ -916,6 +916,7 @@ class Oceans11(Webserver):
 
         if not matching_tables:
             print(f"WARNING: '{column_name}' is not a column in this database. Ensure the column is written first.")
+            return
 
         if len(matching_tables) > 1:
             return [
@@ -948,6 +949,7 @@ class Oceans11(Webserver):
 
         if not matches:
             print(f"WARNING: Could not find any rows where {column_name} {relation} in this database.")
+            return
 
         return matches 
 
