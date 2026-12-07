@@ -918,6 +918,7 @@ class OSTI(Webserver):
 
         if column_name not in df.columns:
             print(f"WARNING: '{column_name}' is not a column in this database. Ensure the column is written first.")
+            return
 
         operator, value = self._parse_relation(relation)
 
@@ -930,6 +931,7 @@ class OSTI(Webserver):
 
         if filtered.empty:
             print(f"WARNING: Could not find any rows where {column_name} {relation} in this database.")
+            return
 
         matches = []
 

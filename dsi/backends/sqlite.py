@@ -903,6 +903,8 @@ class Sqlite(Filesystem):
             if (user_column[0] == "'" and user_column[-1] == "'") or (user_column[0] == '"' and user_column[-1] == '"'):
                 print(f"WARNING: {user_column} is not a column in this database. Ensure the column is written first.")
             print(f"WARNING: '{user_column}' is not a column in this database. Ensure the column is written first.")
+            return
+
         old_relation = relation
         old_col_name = column_name
         if relation[0] == '(' and relation[-1] == ')':
@@ -924,12 +926,14 @@ class Sqlite(Filesystem):
         if not output_data and len(all_tables) == 1:
             val = f' {old_col_name} {old_relation} '
             print(f"WARNING: Could not find any rows where  {original_query if original_query is not None else val}  in this database.")
+            return
         if len(all_tables) > 1:
             print(f"WARNING: '{old_col_name}' appeared in more than one table. Can only do a relational query on one table")
             print("Use `dsi.query('SQL QUERY')` to retrieve the matching rows for a specific table")
             print(f"These are possible SQL queries based on the '{old_col_name}':")
             for tb in all_tables:
                 print(f" - SELECT * FROM {tb} WHERE {column_name} {relation}")
+            return
 
         return_list = []
         for row in output_data:
