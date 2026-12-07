@@ -68,6 +68,9 @@ def mocked_rcsb(monkeypatch):
         status_code = 200
         headers = {"content-type": "application/octet-stream"}
 
+        def raise_for_status(self):
+            pass
+
         def close(self):
             pass
 
@@ -89,9 +92,7 @@ def mocked_rcsb(monkeypatch):
 @pytest.fixture
 def backend():
     """Fresh, connected-but-empty RCSBPDB backend."""
-    instance = RCSBPDB(
-        validate_on_init=False,
-    )
+    instance = RCSBPDB()
     yield instance
     instance.close()
 
@@ -107,20 +108,21 @@ def test_initialization_creates_empty_ordered_cache(backend):
     assert backend.list(collection=True) == []
 
 
-def test_initialization_rejects_load_time_params():
-    with pytest.raises(ValueError, match="does not retrieve artifacts"):
-        RCSBPDB(
-            params={"keywords": "hemoglobin"},
-            validate_on_init=False,
-        )
+def test_initialization_calls_validation(monkeypatch):
+    calls = []
+    monkeypatch.setattr(RCSBPDB, "validate_connection", lambda self: calls.append(True) or True)
+    instance = RCSBPDB()
+    try:
+        assert calls == [True]
+        assert instance._cache == OrderedDict()
+    finally:
+        instance.close()
 
 
-def test_initialization_rejects_load_time_identifiers():
-    with pytest.raises(ValueError, match="does not retrieve artifacts"):
-        RCSBPDB(
-            identifiers=["1CBS"],
-            validate_on_init=False,
-        )
+def test_initialization_raises_when_connection_is_invalid(monkeypatch):
+    monkeypatch.setattr(RCSBPDB, "validate_connection", lambda self: False)
+    with pytest.raises(ConnectionError, match="Validating RCSBPDB connection failed"):
+        RCSBPDB()
 
 
 def test_only_validate_still_creates_session_and_cache():
@@ -164,6 +166,9 @@ def test_get_schema_describes_webserver_queries(backend):
     assert "pandas DataFrame" in schema
     assert "OrderedDict" in schema
     assert "pdb_id" in schema
+    assert "Dictionary input: retrieve data from RCSB PDB" in schema
+    assert "String input: search the in-memory cache" in schema
+    assert "does not make an RCSB PDB API request" in schema
 
 
 # ---------------------------------------------------------------------------
@@ -286,7 +291,7 @@ def test_find_cell_returns_cell_valueobject(backend):
     assert match.t_name == "sample"
     assert match.c_name == ["dataset_id"]
     assert match.value == "1CBS"
-    assert match.row_num == 0
+    assert match.row_num == 1
     assert match.type == "cell"
 
 def test_find_cell_returns_row_valueobject(backend):
@@ -305,7 +310,7 @@ def test_find_cell_returns_row_valueobject(backend):
     assert match.t_name == "sample"
     assert match.c_name == ["dataset_id", "title"]
     assert match.value == ["1CBS", "First structure"]
-    assert match.row_num == 0
+    assert match.row_num == 1
     assert match.type == "row"
 
 def test_find_cell_returns_empty_list_for_no_match(backend):
@@ -415,6 +420,40 @@ def test_find_relation_requires_column_and_relation(backend):
         match="expects a string column name and relation",
     ):
         backend.find_relation({"keywords": "hemoglobin"}, "= 1CBS")
+
+
+@pytest.mark.parametrize(
+    ("column", "relation", "expected_rows"),
+    [
+        ("name", "= alpha", [1]),
+        ("name", "== beta", [2]),
+        ("name", "!= alpha", [2, 3]),
+        ("name", "~ ALP", [1, 3]),
+        ("name", "~~ ALP", [1, 3]),
+        ("score", "> 5", [3]),
+        ("score", ">= 5", [2, 3]),
+        ("score", "< 5", [1]),
+        ("score", "<= 5", [1, 2]),
+        ("score", "(1, 5)", [1, 2]),
+    ],
+)
+def test_find_relation_operators_and_one_indexed_rows(
+    backend, column, relation, expected_rows
+):
+    backend._cache["sample"] = OrderedDict(
+        [("name", ["alpha", "beta", "alphabet"]), ("score", [1, 5, 10])]
+    )
+    matches = backend.find_relation(column, relation)
+    assert [match.row_num for match in matches] == expected_rows
+    assert all(match.type == "relation" for match in matches)
+
+
+@pytest.mark.parametrize("row", [False, True])
+def test_find_cell_second_row_is_one_indexed(backend, row):
+    backend._cache["sample"] = OrderedDict([("name", ["alpha", "beta"])])
+    matches = backend.find_cell("beta", row=row)
+    assert len(matches) == 1
+    assert matches[0].row_num == 2
 
 
 def test_display_list_and_summary_use_cached_tables(backend):
@@ -590,9 +629,7 @@ def test_sqlite_matching_row_contract(backend, tmp_path):
             sqlite_match = sqlite.find_cell("alpha", row=row)[0]
             for attribute in ("t_name", "c_name", "value", "type"):
                 assert getattr(pdb_match, attribute) == getattr(sqlite_match, attribute)
-            # PDB currently uses a zero-based cached-table index.
-            # The supplied SQLite implementation uses one-based row numbers.
-            assert pdb_match.row_num == 0
+            assert pdb_match.row_num == 1
             assert sqlite_match.row_num == 1
 
         assert isinstance(sqlite.get_table("sample"), pd.DataFrame)
@@ -616,7 +653,7 @@ def test_numeric_relation_preserves_original_row_values(backend):
     matches = backend.find_relation("score", "> 5")
     assert len(matches) == 1
     assert matches[0].value == ["10"]
-    assert matches[0].row_num == 0
+    assert matches[0].row_num == 1
 
 
 # ---------------------------------------------------------------------------
@@ -654,7 +691,7 @@ def test_close_resets_ordered_cache(backend):
 
 
 def test_context_manager_closes_backend():
-    with RCSBPDB(validate_on_init=False) as instance:
+    with RCSBPDB() as instance:
         instance.query_artifacts({"keywords": "hemoglobin", "limit": 2})
         assert instance.list(collection=True)
 

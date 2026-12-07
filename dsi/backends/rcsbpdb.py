@@ -144,33 +144,18 @@ class RCSBPDB(Webserver):
         "return_type",
     }
 
-    def __init__(
-        self,
-        **kwargs,
-    ) -> None:
+    def __init__(self, **kwargs) -> None:
         """Open and validate an RCSB connection with an empty cache."""
-        if kwargs.get("identifiers") or kwargs.get("params"):
-            raise ValueError(
-                "RCSBPDB initialization does not retrieve artifacts. "
-                "Create the backend first, then call query_artifacts({...})."
-            )
-
         self.validate_error_msg = None
-        self.verify = True        
+        self.verify = True
         self.session = self._create_session(retries=3)
 
-        # Each cached table is an ordered mapping of column names to values.
+        # Each cached table maps column names to lists of values.
         self._cache: OrderedDict[str, OrderedDict[str, list[Any]]] = OrderedDict()
 
         self._loaded = False
 
-        # list_backends() uses only_validate=True and validates separately.
-        # Session and cache setup must still be available in that case.
-        if kwargs.get("only_validate", False):
-            self._loaded = True
-            return
-
-        if kwargs.get("validate_on_init", True) and not self.validate_connection():
+        if not self.validate_connection():
             raise ConnectionError(
                 self.validate_error_msg or "Validating RCSBPDB connection failed."
             )
@@ -1000,37 +985,6 @@ class RCSBPDB(Webserver):
             return table
         return pd.DataFrame(table)
 
-
-    def _apply_pandas_filter(self, df, column, operator, value):
-        """Apply comparison filter using pandas."""
-        if operator == ">":
-            return df[df[column] > value]
-        if operator == "<":
-            return df[df[column] < value]
-        if operator == ">=":
-            return df[df[column] >= value]
-        if operator == "<=":
-            return df[df[column] <= value]
-        if operator == "==":
-            return df[df[column] == value]
-        if operator == "!=":
-            return df[df[column] != value]
-        if operator == "contains":
-            return df[
-                df[column].astype(str).str.contains(
-                    str(value),
-                    case=False,
-                    na=False,
-                    regex=False,
-                )
-            ]
-        if operator == "range":
-            min_val, max_val = value
-            return df[(df[column] >= min_val) & (df[column] <= max_val)]
-
-        return pd.DataFrame()
-
-
     def _parse_relation(self, relation):
         """
         Parse relation string into operator and value.
@@ -1101,167 +1055,198 @@ class RCSBPDB(Webserver):
     def get_schema(self) -> str:
         """Describe RCSBPDB query inputs, results, and cache behavior."""
         return """
-RCSBPDB webserver query guide
-=============================
+    RCSBPDB webserver query guide
+    =============================
 
-Initialization
---------------
-RCSBPDB() opens an HTTP session, validates the RCSB Data API connection,
-and creates an empty OrderedDict cache.
+    Initialization
+    --------------
+    RCSBPDB() opens an HTTP session, validates the RCSB Data API connection,
+    and creates an empty OrderedDict cache.
 
-Initialization does not search for PDB entries and does not retrieve
-resource tables.
-
-
-How queries work
-----------------
-Dictionary queries retrieve data from RCSB:
-
-    result = backend.query_artifacts({...})
-
-Each dictionary query returns one pandas DataFrame and stores one
-column-oriented OrderedDict table in the backend cache.
-
-The returned DataFrame contains its cached table name in:
-
-    result.attrs["table_name"]
-
-Use that name with get_table(), display(), or summary(). Use list() to
-inspect the cached tables.
-
-A later query that produces the same table name replaces that cached table.
+    Initialization does not search for PDB entries or retrieve resources.
 
 
-Tier 1: discover PDB entries
-----------------------------
-Use a search filter to discover entries before selecting one.
+    How queries work
+    ----------------
 
-Search filters:
+    Dictionary input: retrieve data from RCSB PDB
 
-    keywords
-        Full-text search. Example: "hemoglobin".
+        result = backend.query_artifacts(
+            {"keywords": "hemoglobin", "limit": 5}
+        )
 
-    authors
-        Search authors in the primary citation.
+    A dictionary query makes one or more requests to RCSB PDB. Depending
+    on the input, it discovers entries or retrieves resources for selected
+    entries.
 
-    experimental_method
-        Match an experimental method, such as "X-RAY DIFFRACTION".
+    Each dictionary query returns one pandas DataFrame and stores the
+    corresponding column-oriented OrderedDict table in the backend's
+    in-memory cache.
 
-Pagination:
+    The returned DataFrame contains its cached table name in:
 
-    limit
-        Maximum number of results requested. Default: 10.
+        result.attrs["table_name"]
 
-    start
-        Starting result offset. Default: 0.
+    Use that name with get_table(), display(), or summary(). Use list()
+    to inspect cached tables.
 
-Search API option:
-
-    return_type
-        The identifier type requested from the RCSB Search API.
-        The default is "entry". The PDB backend's discovery workflow is
-        designed for entry identifiers, so users should normally leave
-        this option at its default.
-
-Examples:
-
-    backend.query_artifacts(
-        {"keywords": "hemoglobin", "limit": 5}
-    )
-
-    backend.query_artifacts(
-        {"experimental_method": "X-RAY DIFFRACTION", "limit": 5}
-    )
-
-Return:
-    One DataFrame of high-level PDB entry metadata. Columns include
-    dataset_id, doi, title, description, experimental_method, release_date,
-    revision_date, and raw_metadata.
-
-Cache:
-    One ordered table whose name begins with "pdb_datasets_".
-
-Next step:
-    Select a dataset_id from the results and use it in a Tier 2 query.
-    Resource URLs are not retrieved during Tier 1 discovery.
+    A later query that produces the same table name replaces the existing
+    cached table.
 
 
-Tier 2: retrieve resources for selected entries
------------------------------------------------
-Select one or more PDB IDs or RCSB-style DOIs.
+    String input: search the in-memory cache
 
-Examples:
+        matches = backend.query_artifacts("hemoglobin")
 
-    backend.query_artifacts({"pdb_id": "1CBS"})
+        matches = backend.query_artifacts("dataset_id = 1CBS")
 
-    backend.query_artifacts({"doi": "10.2210/pdb4hhb/pdb"})
+    A string query searches tables already stored in the backend's
+    in-memory cache. It does not make an RCSB PDB API request.
 
-    backend.query_artifacts(
-        {"identifiers": ["1CBS", "10.2210/pdb4hhb/pdb"]}
-    )
-
-Return:
-    One DataFrame of resource metadata and download URLs. Columns include
-    resource_id, dataset_id, name, format, resource_type, and download_url.
-
-URL validation:
-    Candidate resource URLs are checked before the result is returned and
-    cached. Only URLs that pass the check are included. A temporary request
-    failure may cause the query to raise an error rather than silently return
-    an incomplete table.
-
-    The query returns URL pointers; it does not download the files.
-
-Cache:
-    One ordered table whose name begins with "pdb_resources_".
+    Run a dictionary query first to populate the cache. String queries
+    return a list of DSI ValueObjects. If no values match, the list is empty.
 
 
-Errors
-------
-Invalid identifiers and failed entry lookups are different from invalid
-resource URLs.
+    Tier 1: discover PDB entries
+    ----------------------------
+    Use a search filter to discover entries before selecting one.
 
-If a query produces entry-lookup errors and no successful result, the
-backend returns an error DataFrame and stores it in the cache.
+    Search filters:
 
-For mixed successful and failed lookups, the backend returns the successful
-table and emits a warning identifying the failed entries. Query a failed
-identifier separately to inspect its error details.
+        keywords
+            Full-text search. Example: "hemoglobin".
+
+        authors
+            Search authors in the primary citation.
+
+        experimental_method
+            Match an experimental method, such as "X-RAY DIFFRACTION".
+
+    Pagination:
+
+        limit
+            Maximum number of results requested. Default: 10.
+
+        start
+            Starting result offset. Default: 0.
+
+    Search API option:
+
+        return_type
+            Identifier type requested from the RCSB Search API.
+            The default is "entry". The discovery workflow is designed
+            for entry identifiers, so users should normally use the default.
+
+    Examples:
+
+        backend.query_artifacts(
+            {"keywords": "hemoglobin", "limit": 5}
+        )
+
+        backend.query_artifacts(
+            {"experimental_method": "X-RAY DIFFRACTION", "limit": 5}
+        )
+
+    Return:
+        One DataFrame of high-level PDB entry metadata. Columns include
+        dataset_id, doi, title, description, experimental_method,
+        release_date, revision_date, and raw_metadata.
+
+    Cache:
+        One ordered table whose name begins with "pdb_datasets_".
+
+    Next step:
+        Select a dataset_id from the results and use it in a Tier 2 query.
+        Resource URLs are not retrieved during Tier 1 discovery.
 
 
-Explore cached data with strings
---------------------------------
-String queries search cached data; they do not make a new RCSB API search.
+    Tier 2: retrieve resources for selected entries
+    -----------------------------------------------
+    Select one or more PDB IDs or RCSB-style DOIs.
 
-Examples:
+    Examples:
 
-    backend.query_artifacts("hemoglobin")
+        backend.query_artifacts({"pdb_id": "1CBS"})
 
-    backend.query_artifacts("dataset_id = 1CBS")
+        backend.query_artifacts({"doi": "10.2210/pdb4hhb/pdb"})
 
-    backend.query_artifacts("format ~~ pdb")
+        backend.query_artifacts(
+            {"identifiers": ["1CBS", "10.2210/pdb4hhb/pdb"]}
+        )
 
-String queries return lists of DSI ValueObjects. A query with no matches
-returns an empty list and prints a warning.
+    Return:
+        One DataFrame of resource metadata and download URLs. Columns include
+        resource_id, dataset_id, name, format, resource_type, and download_url.
+
+    URL validation:
+        Candidate resource URLs are checked before the result is returned
+        and cached. Only URLs that pass the check are included.
+
+        A temporary request failure may cause the query to raise an error
+        rather than silently return an incomplete table.
+
+        The query returns URL pointers; it does not download the files.
+
+    Cache:
+        One ordered table whose name begins with "pdb_resources_".
 
 
-Other operations
-----------------
-    backend.list()
-        List cached tables.
+    Errors
+    ------
+    Invalid identifiers and failed entry lookups are different from invalid
+    resource URLs.
 
-    backend.get_table(table_name)
-        Return one cached table as a DataFrame.
+    If a query produces entry-lookup errors and no successful result, the
+    backend returns an error DataFrame and stores it in the cache.
 
-    backend.display(table_name)
-        Preview a cached table.
+    For mixed successful and failed lookups, the backend returns the
+    successful table and emits a warning identifying the failed entries.
+    Query a failed identifier separately to inspect its error details.
 
-    backend.summary(table_name)
-        Summarize one cached table.
 
-    backend.close()
-        Close the HTTP session and clear the cache.
-""".strip()
+    Explore cached data with strings
+    --------------------------------
+    String queries search cached data; they do not make a new RCSB API call.
+
+    Examples:
+
+        backend.query_artifacts("hemoglobin")
+
+        backend.query_artifacts("dataset_id = 1CBS")
+
+        backend.query_artifacts("format ~~ pdb")
+
+    A plain string searches cached cell values. A relational string filters
+    a named column. String queries return lists of DSI ValueObjects.
+
+    The relational operators are:
+
+        >, <, >=, <=    Numeric comparisons
+        =, ==           Equality
+        !=              Inequality
+        ~, ~~           Case-insensitive literal contains
+        (min, max)      Inclusive numeric range
+
+    Row numbers returned by find_cell() and find_relation() are one-indexed.
+
+
+    Other operations
+    ----------------
+        backend.list()
+            List cached tables.
+
+        backend.get_table(table_name)
+            Return one cached table as a DataFrame.
+
+        backend.display(table_name)
+            Preview a cached table.
+
+        backend.summary(table_name)
+            Summarize one cached table.
+
+        backend.close()
+            Close the HTTP session and clear the cache.
+    """.strip()
 
     def num_tables(self):
         table_count = len(self._cache)
@@ -1529,7 +1514,7 @@ Other operations
         Notes
         -----
         String matching is case-insensitive and supports partial matches.
-        Row numbers are zero-based indexes within each cached table.
+        Row numbers are one-indexed within each cached table.
         """
         matches = []
 
@@ -1590,7 +1575,7 @@ Other operations
                     value_object = self.ValueObject()
                     value_object.t_name = table_name
                     value_object.c_name = [column]
-                    value_object.row_num = int(row_index)
+                    value_object.row_num = int(row_index) + 1
                     value_object.value = cell
                     value_object.type = "cell"
                     matches.append(value_object)
@@ -1599,7 +1584,7 @@ Other operations
                     value_object = self.ValueObject()
                     value_object.t_name = table_name
                     value_object.c_name = columns
-                    value_object.row_num = int(row_index)
+                    value_object.row_num = int(row_index) + 1
                     value_object.value = row_data.tolist()
                     value_object.type = "row"
                     matches.append(value_object)
@@ -1607,28 +1592,38 @@ Other operations
         return matches
 
     def find_relation(self, column_name, relation, **kwargs):
-        """Return ValueObjects for relational filters over cached tables.
+        """Filter cached tables and return matching rows as DSI ValueObjects.
 
-        Parameters
-        ----------
-        column_name : str
-            Name of the column to filter.
+        Supported operators:
 
-        relation : str
-            Comparison operator and value, for example ``"> 5"`` or
-            ``"= 1CBS"``.
+            >, <, >=, <=
+                Numeric comparisons.
 
-        Returns
-        -------
-        list
-            A list of matching DSI ValueObjects.
+            =, ==
+                Equality.
+
+            !=
+                Inequality.
+
+            ~, ~~
+                Case-insensitive literal contains.
+
+            (min, max)
+                Inclusive numeric range.
+
+        Row numbers in returned ValueObjects are one-indexed.
         """
         if not isinstance(column_name, str) or not isinstance(relation, str):
             raise TypeError(
                 "find_relation() expects a string column name and relation."
             )
 
+        # Normalize the user's relation:
+        #   = and ==   -> ==
+        #   ~ and ~~   -> contains
+        #   (min, max) -> range
         operator, value = self._parse_relation(relation)
+
         matches = []
 
         for table_name in self.list(collection=True):
@@ -1637,11 +1632,8 @@ Other operations
             if dataframe.empty or column_name not in dataframe.columns:
                 continue
 
-            # Numeric ordering and range comparisons require numeric values.
-            # Equality, inequality, and text matching must preserve text
-            # columns such as PDB IDs.
-            filter_data = dataframe
             if operator in {">", "<", ">=", "<=", "range"}:
+                # Numeric comparisons and ranges need numeric values.
                 filter_data = dataframe.copy()
                 filter_data[column_name] = pd.to_numeric(
                     filter_data[column_name],
@@ -1649,26 +1641,68 @@ Other operations
                 )
                 filter_data = filter_data.dropna(subset=[column_name])
 
-            filtered = self._apply_pandas_filter(
-                filter_data,
-                column_name,
-                operator,
-                value,
-            )
+            elif operator in {"==", "!=", "contains"}:
+                # Equality, inequality, and contains preserve original values.
+                filter_data = dataframe
 
+            else:
+                raise ValueError(f"Unsupported relation operator: {operator}")
+
+            column = filter_data[column_name]
+
+            if operator == ">":
+                filtered = filter_data[column > value]
+
+            elif operator == "<":
+                filtered = filter_data[column < value]
+
+            elif operator == ">=":
+                filtered = filter_data[column >= value]
+
+            elif operator == "<=":
+                filtered = filter_data[column <= value]
+
+            elif operator == "==":
+                # Handles both = and ==.
+                filtered = filter_data[column == value]
+
+            elif operator == "!=":
+                filtered = filter_data[column != value]
+
+            elif operator == "contains":
+                # Handles both ~ and ~~ as case-insensitive literal contains.
+                filtered = filter_data[
+                    column.astype(str).str.contains(
+                        str(value),
+                        case=False,
+                        na=False,
+                        regex=False,
+                    )
+                ]
+
+            elif operator == "range":
+                # Both range endpoints are included.
+                minimum, maximum = value
+                filtered = filter_data[
+                    (column >= minimum) & (column <= maximum)
+                ]
+
+            # Return values from the original DataFrame, so numeric conversion
+            # for filtering does not change the values in the result.
             for index in filtered.index:
                 row = dataframe.loc[index]
+
                 value_object = self.ValueObject()
                 value_object.t_name = table_name
                 value_object.c_name = list(dataframe.columns)
-                value_object.row_num = int(index)
+                value_object.row_num = int(index) + 1
                 value_object.value = row.tolist()
                 value_object.type = "relation"
+
                 matches.append(value_object)
 
         return matches
 
-    
     def list(self, collection=False, **kwargs):
         table_names = list(self._cache.keys())
 
