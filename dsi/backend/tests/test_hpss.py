@@ -1,4 +1,4 @@
-from dsi.backends.filesystem.hpss import HPSS
+from dsi.backend.filesystem.hpss import HPSS
 
 def test_hpss():
     files = { 'wildfiredata.csv': {'local_path': '/home/user/dsi/examples/data/wildfiredata.csv', 'local_sha1': '', 'hpss_hash': ''} }

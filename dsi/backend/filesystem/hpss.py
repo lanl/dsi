@@ -2,7 +2,7 @@ import re
 import subprocess
 import os
 
-from dsi.backends.filesystem import Filesystem
+from dsi.backend.filesystem import Filesystem
 from collections import OrderedDict
 
 # HPSS backend class

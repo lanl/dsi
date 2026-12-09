@@ -10,7 +10,7 @@ import pandas as pd
 from urllib.parse import urlparse
 from collections import OrderedDict
 
-from dsi.backends.webserver import Webserver
+from dsi.backend.webserver import Webserver
 
 
 import urllib3

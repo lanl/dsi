@@ -51,7 +51,7 @@ try:
 except ImportError:
     truststore = None
 
-from dsi.backends.webserver import Webserver
+from dsi.backend.webserver import Webserver
 
 
 class TruststoreAdapter(HTTPAdapter):

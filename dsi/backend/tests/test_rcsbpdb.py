@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 import requests
 
-from dsi.backends.webserver.rcsbpdb import RCSBPDB, FileResource, RCSBPDBResolution
+from dsi.backend.webserver.rcsbpdb import RCSBPDB, FileResource, RCSBPDBResolution
 
 TEST_DOIS = [
     "10.2210/pdb1cbs/pdb",

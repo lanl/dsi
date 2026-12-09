@@ -13,7 +13,7 @@ from collections import OrderedDict
 import pandas as pd
 import pytest
 
-from dsi.backends.webserver.ndp import NDP
+from dsi.backend.webserver.ndp import NDP
 
 pytestmark = pytest.mark.filterwarnings("ignore::urllib3.exceptions.InsecureRequestWarning")
 

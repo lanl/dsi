@@ -80,7 +80,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from dsi.backends.webserver import Webserver
+from dsi.backend.webserver import Webserver
 
 
 

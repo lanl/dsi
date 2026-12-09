@@ -13,7 +13,7 @@ import pandas as pd
 import requests
 import urllib3
 
-from dsi.backends.webserver import Webserver
+from dsi.backend.webserver import Webserver
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 

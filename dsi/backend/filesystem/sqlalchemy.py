@@ -9,7 +9,7 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from dsi.backends.filesystem import Filesystem
+from dsi.backend.filesystem import Filesystem
 
 class SqlAlchemy(Filesystem):
     filename = "sqlite:///fs.db"

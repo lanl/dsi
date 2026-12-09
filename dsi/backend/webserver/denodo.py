@@ -57,7 +57,7 @@ from typing import ClassVar
 import pandas as pd
 import requests
 
-from dsi.backends.webserver import Webserver
+from dsi.backend.webserver import Webserver
 
 try:
     import truststore

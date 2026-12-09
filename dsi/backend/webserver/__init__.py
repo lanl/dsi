@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from dsi.backends import Backend
+from dsi.backend import Backend
 
 class Webserver(Backend, ABC):
     @abstractmethod
