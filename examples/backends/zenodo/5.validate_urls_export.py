@@ -21,7 +21,7 @@ from pathlib import Path
 
 from urllib3.exceptions import InsecureRequestWarning
 
-from dsi.backends.zenodo import Zenodo
+from dsi.backend.webserver.zenodo import Zenodo
 
 warnings.simplefilter("ignore", InsecureRequestWarning)
 

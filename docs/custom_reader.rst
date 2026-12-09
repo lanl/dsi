@@ -64,7 +64,7 @@ Ex: OrderedDict( table1: OrderedDict(), table2: OrderedDict() )
     my_data["joey"] = 20
     my_data["amy"] = 30
 
-    self.set_schema_2(my_data)
+    self.set_schema(my_data)
 
 Contributing Your Reader
 --------------------------

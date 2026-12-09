@@ -971,7 +971,7 @@ class DSI_cli:
                     return
 
             PORT = 8501
-            dashboard_code_filepath = os.path.join(os.path.dirname(__file__), "plugins", "dashboard.py")
+            dashboard_code_filepath = os.path.join(os.path.dirname(__file__), "viewers", "dashboard.py")
             input_dirs = args[1:]
             self.launch_streamlit_viewer(PORT, "Dashboard", dashboard_code_filepath, extra_args=input_dirs)
 
@@ -982,7 +982,7 @@ class DSI_cli:
                 return
 
             PORT = 8502
-            ml_code_filepath = os.path.join(os.path.dirname(__file__), "plugins", "ml_emulator.py")
+            ml_code_filepath = os.path.join(os.path.dirname(__file__), "viewers", "ml_emulator.py")
             extra_args = [self.db_path, self.name]
             self.launch_streamlit_viewer(PORT, "ML Emulator", ml_code_filepath, extra_args=extra_args)
             

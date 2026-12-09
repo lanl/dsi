@@ -1,7 +1,7 @@
 from collections import OrderedDict
 from pandas import DataFrame, read_csv, concat
 
-from dsi.plugins.file_reader import FileReader
+from dsi.plugin.reader import FileReader
 
 class TextFile(FileReader):
     """
@@ -30,4 +30,4 @@ class TextFile(FileReader):
 
         self.text_file_data["people"] = OrderedDict(total_df.to_dict(orient='list'))
 
-        self.set_schema_2(self.text_file_data)
+        self.set_schema(self.text_file_data)

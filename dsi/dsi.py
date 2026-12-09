@@ -1,10 +1,10 @@
 from dsi.core import Terminal #, Sync
-from dsi.backends.ndp import NDP
-from dsi.backends.osti import OSTI
-from dsi.backends.rcsbpdb import RCSBPDB
-from dsi.backends.oceans11 import Oceans11
-from dsi.backends.zenodo import Zenodo
-from dsi.backends.denodo import Denodo
+from dsi.backend.webserver.ndp import NDP
+from dsi.backend.webserver.osti import OSTI
+from dsi.backend.webserver.rcsbpdb import RCSBPDB
+from dsi.backend.webserver.oceans11 import Oceans11
+from dsi.backend.webserver.zenodo import Zenodo
+from dsi.backend.webserver.denodo import Denodo
 from collections import OrderedDict
 import numpy as np
 import pandas as pd
@@ -635,7 +635,7 @@ class DSI:
                         output_df = pd.DataFrame([val.value], columns=val.c_name)
                     else:
                         output_df.loc[len(output_df)] = val.value
-        
+
                 if not collection:
                     print(f'\nTable: {table_name}')
                     if output_df is not None:

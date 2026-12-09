@@ -1,6 +1,6 @@
 import inspect
 
-from dsi.backends.webserver import Webserver
+from dsi.backend.webserver import Webserver
 
 VALID_HPC_LOCATION_TYPES = ["github", "hpc", "hpc-kerberos", "url", "s3", "local"]
 

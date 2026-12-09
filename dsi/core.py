@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 from packaging import version
 
-from dsi.backends.backend import Backend
+from dsi.backend import Backend
 
 # temporary check since pandas 3.0+ has unstable releases
 if version.parse(pd.__version__) >= version.parse("3.0.0"):

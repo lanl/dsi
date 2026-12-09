@@ -1,4 +1,4 @@
-from dsi.backends.filesystem import Backend
+from dsi.backend import Backend
 
 import os
 import sys

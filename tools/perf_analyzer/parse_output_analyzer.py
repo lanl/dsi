@@ -7,7 +7,7 @@ Parses the output from CloverLeaf runs and creates a csv file
 import re
 import git
 # import pandas as pd
-# from dsi.plugins.collection_reader import Dict
+# from dsi.plugin.collection_reader import Dict
 # from dsi.backends.sqlite import Sqlite, DataType
 from dsi.dsi import DSI
 
