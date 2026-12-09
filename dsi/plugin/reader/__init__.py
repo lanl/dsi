@@ -2,17 +2,10 @@ from pandas import DataFrame
 from collections import OrderedDict
 from os.path import abspath
 from hashlib import sha1
+from getpass import getuser
+import os
 
-from dsi.plugin.metadata import StructuredMetadata
-
-class CollectionReader(StructuredMetadata):
-    """
-    CollectionReader parent class. Keeps information about the data that
-    is being ingested, namely its type and structure.
-    """
-    def __init__(self, collections, **kwargs):
-        super().__init__(**kwargs)
-        self.input_dict = collections
+from dsi.plugin import StructuredMetadata
 
 
 class FileReader(StructuredMetadata):
@@ -94,3 +87,31 @@ class FileReader(StructuredMetadata):
                 return float(text)
             except ValueError:
                 return text
+
+
+class CollectionReader(StructuredMetadata):
+    """
+    CollectionReader parent class. Keeps information about the data that
+    is being ingested, namely its type and structure.
+    """
+    def __init__(self, collections, **kwargs):
+        super().__init__(**kwargs)
+        self.input_dict = collections
+
+
+class Environment(StructuredMetadata):
+    """
+    Environment Plugins inspect the calling process' context.
+
+    Environments assume a POSIX-compliant filesystem and always collect UID/GID
+    information.
+    """
+
+    def __init__(self):
+        super().__init__()
+        # Get POSIX info
+        self.posix_info = OrderedDict()
+        self.posix_info['uid'] = [os.getuid()]
+        self.posix_info['effective_gid'] = [os.getgid()]
+        self.posix_info['moniker'] = [getuser()]
+        self.posix_info['gid_list'] = [os.getgrouplist(getuser(), os.getgid())]
