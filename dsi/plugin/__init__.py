@@ -1,9 +1,9 @@
-from abc import ABCMeta, abstractmethod
+from abc import ABC, abstractmethod
 from collections import OrderedDict
 import inspect
 
 
-class Plugin(metaclass=ABCMeta):
+class Plugin(ABC):
     """Plugin abstract class for DSI core product.
 
     A Plugin connects a data reader or writer to a compatible middleware
@@ -19,7 +19,7 @@ class Plugin(metaclass=ABCMeta):
         pass
 
 
-class StructuredMetadata(Plugin):
+class StructuredMetadata(Plugin, ABC):
     """ plugin superclass that provides handy methods for structured data """
 
     def __init__(self, **kwargs):
