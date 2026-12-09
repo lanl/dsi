@@ -852,7 +852,7 @@ class Sqlite(Filesystem):
                 val.value = value_row[3]
                 val.type = "cell"
                 if row:
-                    val.c_name = eval(value_row[2])
+                    val.c_name = [c[1] for c in self.cur.execute(f"PRAGMA table_info({val.t_name});").fetchall()]
                     val.value = list(value_row[3:])
                     val.type = "row"
                 value_obj_list.append(val)
