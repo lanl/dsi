@@ -82,6 +82,17 @@ class Filesystem(Backend, ABC):
     def close(self):
         pass
 
+    # Holds table name and data properties
+    class DataType:
+        """
+            Primary DataType Artifact class that stores database schema in memory.
+            A DataType is a generic construct that defines the schema for the tables inside of SQL. 
+            Used to execute CREATE TABLE statements.
+        """
+        name = ""
+        properties = {}
+        unit_keys = [] #should be same length as number of keys in properties
+
     def check_sql(self, sql: str, dialect: str) -> tuple[bool, str]:
         if dialect.lower() not in ["sqlite", "duckdb"]:
             raise ValueError("Only checking SQL queries for Sqlite and DuckDB")

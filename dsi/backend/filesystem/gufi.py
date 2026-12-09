@@ -3,11 +3,6 @@ import sqlite3
 # Holds table name and data properties
 from dsi.backend.filesystem import Filesystem
 
-class DataType:
-    name = "DEFAULT"
-    properties = {}
-    units = {}
-
 
 class Gufi(Filesystem):
     '''
