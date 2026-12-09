@@ -1,6 +1,6 @@
 from collections import OrderedDict
 
-from dsi.plugins.collection_reader import Dictionary
+from dsi.plugins.reader.dictionary import Dictionary
 
 def test_ordered_dict_reader():
     my_dict = OrderedDict({'"2"': OrderedDict({'specification': ['!jack'], 'a': [1], 'b': [2], 'c': [45.98], 'd': [2], 'e': [34.8], 'f': [0.0089]}), 

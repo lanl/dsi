@@ -2,7 +2,9 @@ from dsi.core import Terminal
 from collections import OrderedDict
 import git
 
-from dsi.plugins.file_reader import JSON, Bueno, Csv
+from dsi.plugins.reader.json import JSON
+from dsi.plugins.reader.bueno import Bueno
+from dsi.plugins.reader.csv_reader import Csv_Reader
 
 
 def get_git_root(path):
@@ -44,13 +46,13 @@ def test_json_plugin_adds_rows():
 
 def test_csv_plugin_type():
     path = '/'.join([get_git_root('.'), 'examples/test', 'wildfiredata.csv'])
-    plug = Csv(filenames=path)
+    plug = Csv_Reader(filenames=path)
     plug.add_rows()
     assert isinstance(plug.output_collector, OrderedDict)
 
 def test_csv_plugin_adds_rows():
     path = '/'.join([get_git_root('.'), 'examples/test', 'wildfiredata.csv'])
-    plug = Csv(filenames=path)
+    plug = Csv_Reader(filenames=path)
     plug.add_rows()
 
     for val in plug.output_collector["Csv"].values():
@@ -63,7 +65,7 @@ def test_csv_plugin_adds_rows_multiple_files():
     path1 = '/'.join([get_git_root('.'), 'examples/test', 'wildfiredata.csv'])
     path2 = '/'.join([get_git_root('.'), 'examples/test', 'yosemite5.csv'])
 
-    plug = Csv(filenames=[path1, path2])
+    plug = Csv_Reader(filenames=[path1, path2])
     plug.add_rows()
 
     for val in plug.output_collector["Csv"].values():
@@ -76,7 +78,7 @@ def test_csv_plugin_adds_rows_multiple_files_strict_mode():
     path1 = '/'.join([get_git_root('.'), 'examples/test', 'wildfiredata.csv'])
     path2 = '/'.join([get_git_root('.'), 'examples/test', 'yosemite5.csv'])
 
-    plug = Csv(filenames=[path1, path2], strict_mode=True)
+    plug = Csv_Reader(filenames=[path1, path2], strict_mode=True)
     try:
         plug.add_rows()
     except TypeError:
@@ -87,7 +89,7 @@ def test_csv_plugin_leaves_active_metadata_wellformed():
     path = '/'.join([get_git_root('.'), 'examples/test', 'wildfiredata.csv'])
 
     term = Terminal()
-    term.load_module('plugin', 'Csv', 'reader', filenames=[path])
+    term.load_module('plugin', 'Csv_Reader', 'reader', filenames=[path])
     #term.load_module('plugin', 'Hostname', 'writer')
     term.transload()
 
