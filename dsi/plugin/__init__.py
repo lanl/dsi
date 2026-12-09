@@ -13,3 +13,4 @@ class Plugin(metaclass=ABCMeta):
 
         Read a Plugin file. Return a Plugin object.
         """
+        pass

@@ -1,5 +1,5 @@
 from collections import OrderedDict
-from dsi.plugin.plugin import Plugin
+from dsi.plugin import Plugin
 import inspect
 
 class StructuredMetadata(Plugin):

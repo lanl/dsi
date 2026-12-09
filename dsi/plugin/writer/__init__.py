@@ -1,14 +1,8 @@
-from dsi.plugin.metadata import StructuredMetadata
+from dsi.plugin import Plugin
 
-class FileWriter(StructuredMetadata):
+class FileWriter(Plugin):
     """
     FileWriters keep information about the file that they are ingesting, namely absolute path and hash.
     """
-    def __init__(self, filenames, **kwargs):
+    def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        if isinstance(filenames, str):
-            self.filenames = [filenames]
-        elif isinstance(filenames, list):
-            self.filenames = filenames
-        else:
-            raise TypeError
