@@ -20,9 +20,9 @@ from collections import OrderedDict
 import pandas as pd
 import pytest
 
-from dsi.backends.denodo import Denodo
+from dsi.backends.webserver.denodo import Denodo
 
-from dsi.backends.denodo import (
+from dsi.backends.webserver.denodo import (
     canonical_property_name,
     extract_urls,
     normalize_description,
@@ -439,7 +439,7 @@ def test_close_resets_state():
 
 def test_probe_without_configuration(monkeypatch):
     """dsi.list_backends() builds a probe: it must not raise or start OAuth."""
-    import dsi.backends.denodo as denodo_module
+    import dsi.backends.webserver.denodo as denodo_module
 
     monkeypatch.setattr(Denodo, "validate_connection", REAL_VALIDATE)
     monkeypatch.delenv("DENODO_BASE_URL", raising=False)
@@ -836,7 +836,7 @@ def test_retired_params_raise_with_a_pointer(params):
 
 def test_load_config_reads_an_explicit_path(tmp_path):
     """A config file outside the home directory is read when passed."""
-    import dsi.backends.denodo as denodo_module
+    import dsi.backends.webserver.denodo as denodo_module
 
     path = tmp_path / "settings.json"
     path.write_text('{"base_url": "https://example.org"}', encoding="utf-8")
@@ -850,7 +850,7 @@ def test_load_config_missing_explicit_path_raises(tmp_path):
     Returning {} would surface later as "missing OAuth configuration", which
     sends the reader looking in the wrong place entirely.
     """
-    import dsi.backends.denodo as denodo_module
+    import dsi.backends.webserver.denodo as denodo_module
 
     with pytest.raises(ValueError, match="not found"):
         denodo_module._load_config(tmp_path / "no-such-file.json")
@@ -858,7 +858,7 @@ def test_load_config_missing_explicit_path_raises(tmp_path):
 
 def test_load_config_missing_default_returns_empty(monkeypatch, tmp_path):
     """A missing default file is tolerated: the settings may be elsewhere."""
-    import dsi.backends.denodo as denodo_module
+    import dsi.backends.webserver.denodo as denodo_module
 
     monkeypatch.setattr(denodo_module, "CONFIG_PATH", tmp_path / "absent.json")
 

@@ -18,7 +18,7 @@ import pandas as pd
 import pytest
 import requests
 
-from dsi.backends.zenodo import Zenodo
+from dsi.backends.webserver.zenodo import Zenodo
 
 
 pytestmark = pytest.mark.filterwarnings(

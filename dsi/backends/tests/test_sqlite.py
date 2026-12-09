@@ -1,6 +1,6 @@
 from collections import OrderedDict
 
-from dsi.backends.sqlite import Sqlite
+from dsi.backends.filesystem.sqlite import Sqlite
 import os
 
 def test_sql_artifact():

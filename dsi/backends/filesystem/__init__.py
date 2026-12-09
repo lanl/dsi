@@ -9,17 +9,17 @@ class Filesystem(Backend, ABC):
     def __init__(self, filename, **kwargs) -> None:
         pass
 
+    @abstractmethod
+    def validate_connection(self):
+        pass
+
     # Can raise NotImplementedError for a read-only backend
     @abstractmethod
     def ingest_artifacts(self, artifacts, **kwargs) -> None:
         pass
-    
-    @abstractmethod
-    def query_artifacts(self, query, **kwargs):
-        pass
 
     @abstractmethod
-    def get_table(self, table_name, **kwargs):
+    def query_artifacts(self, query, **kwargs):
         pass
 
     @abstractmethod
@@ -27,14 +27,18 @@ class Filesystem(Backend, ABC):
         pass
 
     @abstractmethod
+    def get_table(self, table_name, **kwargs):
+        pass
+
+    @abstractmethod
     def get_schema(self):
         pass
-    
+
     ## DEPRECATING SOON
     @abstractmethod
     def find(self, query_object, **kwargs):
         pass
-    
+
     ## DEPRECATING SOON
     @abstractmethod
     def find_table(self, query_object, **kwargs):
@@ -44,7 +48,7 @@ class Filesystem(Backend, ABC):
     @abstractmethod
     def find_column(self, query_object, **kwargs):
         pass
-    
+
     @abstractmethod
     def find_cell(self, query_object, **kwargs):
         pass

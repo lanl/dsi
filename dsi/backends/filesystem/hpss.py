@@ -2,11 +2,11 @@ import re
 import subprocess
 import os
 
-from dsi.backends.backend import Backend
+from dsi.backends.filesystem import Filesystem
 from collections import OrderedDict
 
 # HPSS backend class
-class HPSS(Backend):
+class HPSS(Filesystem):
     read_only = False
     
     def __init__(self, hpss_files):
@@ -123,6 +123,8 @@ class HPSS(Backend):
             
         return stdout, stderr, returncode
 
+    def validate_connection(self):
+        pass
 
     def ingest_artifacts(self, collection, isVerbose=False):
         for f in self.hpss_info.keys():
@@ -131,10 +133,10 @@ class HPSS(Backend):
     def query_artifacts(self, query, **kwargs):
         pass
 
-    def notebook(self, **kwargs):
+    def process_artifacts(self, **kwargs):
         pass
 
-    def process_artifacts(self, **kwargs):
+    def get_table(self, table_name, **kwargs):
         pass
 
     def get_schema(self):
@@ -161,10 +163,16 @@ class HPSS(Backend):
     def list(self, **kwargs):
         pass
 
+    def num_tables(self, **kwargs):
+        pass
+
     def display(self, table_name, **kwargs):
         pass
 
     def summary(self, table_name, **kwargs):
+        pass
+
+    def overwrite_table(self, table_name, collection, **kwargs):
         pass
 
     def close(self):

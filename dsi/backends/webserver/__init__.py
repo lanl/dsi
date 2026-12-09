@@ -20,11 +20,11 @@ class Webserver(Backend, ABC):
         pass
 
     @abstractmethod
-    def get_table(self, table_name, **kwargs):
+    def process_artifacts(self, **kwargs):
         pass
 
     @abstractmethod
-    def process_artifacts(self, **kwargs):
+    def get_table(self, table_name, **kwargs):
         pass
 
     @abstractmethod

@@ -11,7 +11,7 @@ from collections import OrderedDict
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import patch
-from dsi.backends.osti import OSTI
+from dsi.backends.webserver.osti import OSTI
 
 pytestmark = pytest.mark.filterwarnings("ignore::urllib3.exceptions.InsecureRequestWarning")
 

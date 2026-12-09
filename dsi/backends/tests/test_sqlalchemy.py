@@ -1,6 +1,6 @@
 import git
 
-from dsi.backends.sqlalchemy import SqlAlchemy
+from dsi.backends.filesystem.sqlalchemy import SqlAlchemy
 from typing import List
 from typing import Optional
 from sqlalchemy import ForeignKey

@@ -1,6 +1,6 @@
 from collections import OrderedDict
 
-from dsi.backends.duckdb import DuckDB
+from dsi.backends.filesystem.duckdb import DuckDB
 import os
 
 def test_duckdb_artifact():

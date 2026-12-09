@@ -15,7 +15,7 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
-from dsi.backends.oceans11 import Oceans11
+from dsi.backends.webserver.oceans11 import Oceans11
 
 
 pytestmark = pytest.mark.filterwarnings(

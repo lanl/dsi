@@ -21,6 +21,9 @@ class SqlAlchemy(Filesystem):
         self.engine = create_engine(filename, echo=True)
         base.metadata.create_all(self.engine)
 
+    def validate_connection(self):
+        pass
+
     def ingest_artifacts(self, artifact_list):
         with Session(self.engine) as session:
             session.add_all(artifact_list)
@@ -33,18 +36,11 @@ class SqlAlchemy(Filesystem):
                 results.append(obj)
 
         return results
-    
-    def close(self):
-        if self.engine:
-            self.engine.dispose()
-    
-    def get_table(self, table_name, **kwargs):
-        pass
-
-    def notebook(self, **kwargs):
-        pass
 
     def process_artifacts(self, **kwargs):
+        pass
+    
+    def get_table(self, table_name, **kwargs):
         pass
 
     def get_schema(self):
@@ -82,3 +78,7 @@ class SqlAlchemy(Filesystem):
 
     def overwrite_table(self, table_name, collection, **kwargs):
         pass
+
+    def close(self):
+        if self.engine:
+            self.engine.dispose()

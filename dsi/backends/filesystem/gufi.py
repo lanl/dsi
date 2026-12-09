@@ -52,6 +52,13 @@ class Gufi(Filesystem):
         self.dsi_db = dsi_db
         self.isVerbose = verbose
 
+
+    def validate_connection(self):
+        pass
+
+    def ingest_artifacts(self, query):
+        raise NotImplementedError("Cannot ingest data with the GUFI backend")
+
     
     # Query GUFI and DSI db ˘
     def query_artifacts(self, query):
@@ -69,9 +76,6 @@ class Gufi(Filesystem):
         except Exception:
             print("Error running GUFI query")
 
-    
-    def ingest_artifacts(self, query):
-        raise NotImplementedError("Cannot ingest data with the GUFI backend")
 
     # Runs the gufi query command
     def _run_gufi_query(self, sqlstring):
@@ -126,39 +130,47 @@ class Gufi(Filesystem):
 
         return metadata
 
-    def close(self):
-        raise NotImplementedError("No connection to close for the GUFI backend")
-    def display(self):
-        raise NotImplementedError("Cannot display data with the GUFI backend")
-    
+    def process_artifacts(self):
+        raise NotImplementedError("Cannot process artifacts with the GUFI backend")
+
+    def get_table(self):
+        raise NotImplementedError("Cannot get table data with the GUFI backend")
+
+    def get_schema(self):
+        pass
+
     ## DEPRECATING SOON
     def find(self):
         raise NotImplementedError("Cannot find data with the GUFI backend")
-    def find_cell(self):
-        raise NotImplementedError("Cannot find cell data with the GUFI backend")
-    
-    ## DEPRECATING SOON
-    def find_column(self):
-        raise NotImplementedError("Cannot find column data with the GUFI backend")
-    def find_relation(self):
-        raise NotImplementedError("Cannot find data on a relation with the GUFI backend")
-    
+
     ## DEPRECATING SOON
     def find_table(self):
         raise NotImplementedError("Cannot find table data with the GUFI backend")
-    def get_schema(self):
-        pass
-    def get_table(self):
-        raise NotImplementedError("Cannot get table data with the GUFI backend")
+
+    ## DEPRECATING SOON
+    def find_column(self):
+        raise NotImplementedError("Cannot find column data with the GUFI backend")
+
+    def find_cell(self):
+        raise NotImplementedError("Cannot find cell data with the GUFI backend")
+
+    def find_relation(self):
+        raise NotImplementedError("Cannot find data on a relation with the GUFI backend")
+
     def list(self):
         raise NotImplementedError("Cannot list tables with the GUFI backend")
-    def notebook(self):
-        raise NotImplementedError("Cannot create notebook with the GUFI backend")
+
     def num_tables(self):
         raise NotImplementedError("Cannot count tables with the GUFI backend")
-    def overwrite_table(self):
-        raise NotImplementedError("Cannot overwrite table with the GUFI backend")
-    def process_artifacts(self):
-        raise NotImplementedError("Cannot process artifacts with the GUFI backend")
+
+    def display(self):
+        raise NotImplementedError("Cannot display data with the GUFI backend")
+
     def summary(self):
         raise NotImplementedError("Cannot summarize data with the GUFI backend")
+
+    def overwrite_table(self):
+        raise NotImplementedError("Cannot overwrite table with the GUFI backend")
+
+    def close(self):
+        raise NotImplementedError("No connection to close for the GUFI backend")
