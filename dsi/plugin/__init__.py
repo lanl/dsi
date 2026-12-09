@@ -29,6 +29,10 @@ class StructuredMetadata(Plugin):
         self.output_collector = OrderedDict()
         self.table_cnt = None # schema not set until pack_header
 
+    @abstractmethod
+    def add_rows(self) -> None:
+        pass
+
     def set_schema(self, collection) -> None:
         """
         **Use this if data in a Reader's ``add_rows()`` is structured as an OrderedDict()**

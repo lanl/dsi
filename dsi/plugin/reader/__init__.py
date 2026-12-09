@@ -1,3 +1,4 @@
+from abc import ABC, abstractmethod
 from pandas import DataFrame
 from collections import OrderedDict
 from os.path import abspath
@@ -8,7 +9,7 @@ import os
 from dsi.plugin import StructuredMetadata
 
 
-class FileReader(StructuredMetadata):
+class FileReader(StructuredMetadata, ABC):
     """
     FileReaders keep information about the file that they are ingesting, namely absolute path and hash.
     """
@@ -27,7 +28,11 @@ class FileReader(StructuredMetadata):
         for filename in self.filenames:
             sha = sha1(open(filename, 'rb').read())
             self.file_info[abspath(filename)] = sha.hexdigest()
-    
+
+    @abstractmethod
+    def add_rows(self) -> None:
+        pass
+
     def store_dict(self, reader_name: str, data_dict: dict, expected_columns: list[str]) -> OrderedDict:
         data_dict = {k.lower(): v for k, v in data_dict.items()} # convert keys to lowercase
         if all(isinstance(val, list) for val in data_dict.values()):
@@ -89,7 +94,7 @@ class FileReader(StructuredMetadata):
                 return text
 
 
-class CollectionReader(StructuredMetadata):
+class CollectionReader(StructuredMetadata, ABC):
     """
     CollectionReader parent class. Keeps information about the data that
     is being ingested, namely its type and structure.
@@ -98,8 +103,12 @@ class CollectionReader(StructuredMetadata):
         super().__init__(**kwargs)
         self.input_dict = collections
 
+    @abstractmethod
+    def add_rows(self) -> None:
+        pass
 
-class Environment(StructuredMetadata):
+
+class Environment(StructuredMetadata, ABC):
     """
     Environment Plugins inspect the calling process' context.
 
@@ -115,3 +124,7 @@ class Environment(StructuredMetadata):
         self.posix_info['effective_gid'] = [os.getgid()]
         self.posix_info['moniker'] = [getuser()]
         self.posix_info['gid_list'] = [os.getgrouplist(getuser(), os.getgid())]
+
+    @abstractmethod
+    def add_rows(self) -> None:
+        pass
