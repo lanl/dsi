@@ -10,7 +10,7 @@ try:
 except ImportError:
     vtk=None
 
-from dsi.plugins.file_reader import FileReader
+from dsi.plugins.reader import FileReader
 
 class VTK_Reader(FileReader):
     """
@@ -342,4 +342,4 @@ class VTK_Reader(FileReader):
             self.vtk_data["vtk_metadata"] = vtk_dict
         else:
             self.vtk_data[self.table_name] = vtk_dict
-        self.set_schema_2(self.vtk_data)
+        self.set_schema(self.vtk_data)

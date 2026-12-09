@@ -1,15 +1,6 @@
 from collections import OrderedDict
-from pandas import DataFrame
-from dsi.plugins.metadata import StructuredMetadata
 
-class CollectionReader(StructuredMetadata):
-    """
-    CollectionReader parent class. Keeps information about the data that
-    is being ingested, namely its type and structure.
-    """
-    def __init__(self, collections, **kwargs):
-        super().__init__(**kwargs)
-        self.input_dict = collections
+from dsi.plugins.reader import CollectionReader
 
 class Dictionary(CollectionReader):
     """
@@ -36,7 +27,7 @@ class Dictionary(CollectionReader):
                 raise ValueError("table_name argument must be specified for the single table of data.")
             if not isinstance(self.input_dict, OrderedDict) and isinstance(self.input_dict, dict):
                 self.input_dict = OrderedDict(self.input_dict)
-            self.set_schema_2(OrderedDict([(self.table_name, self.input_dict)]))
+            self.set_schema(OrderedDict([(self.table_name, self.input_dict)]))
 
         elif not any(isinstance(val, dict) for val in self.input_dict.values()): # checking if single dict with single values (no nested dicts)
             if self.table_name is None:
@@ -47,7 +38,7 @@ class Dictionary(CollectionReader):
                     temp_dict[k] = [v]
                 else:
                     temp_dict[k].append(v)
-            self.set_schema_2(OrderedDict([(self.table_name, temp_dict)]))
+            self.set_schema(OrderedDict([(self.table_name, temp_dict)]))
 
         elif all(isinstance(val, dict) for val in self.input_dict.values()):
             result = OrderedDict()
@@ -62,22 +53,6 @@ class Dictionary(CollectionReader):
                     for k, v in nested_dict.items():
                         temp_dict[k] = [v]
                     result[table_name] = temp_dict
-            self.set_schema_2(result)
+            self.set_schema(result)
         else:
             raise ValueError("Input dictionary must either represent one table of data or multiple tables (use nested Ordered Dicts).")
-
-class Dataframe(CollectionReader):
-    """A Plugin to capture data from a Pandas DataFrame that must represent a single table."""
-    def __init__(self, collection, table_name, **kwargs) -> None:
-        super().__init__(collection, **kwargs)
-        if not isinstance(self.input_dict, DataFrame):
-            raise TypeError("Input must be a pandas DataFrame")
-        self.table_name = table_name
-
-    def add_rows(self) -> None:
-        """Reads the input Pandas DataFrame and stores it as one table."""
-        try:
-            ordered_df = OrderedDict((col, self.input_dict[col].tolist()) for col in self.input_dict.columns)
-            self.set_schema_2(OrderedDict([(self.table_name, ordered_df)]))
-        except Exception:
-            raise ValueError("Error reading in the pandas DataFrame into DSI.")
