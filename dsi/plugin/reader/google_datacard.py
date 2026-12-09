@@ -3,7 +3,7 @@ from pandas import DataFrame
 
 from dsi.plugin.reader.yaml import YAML
 
-class GoogleDatacard(YAML):
+class Google_Datacard(YAML):
     """
     DSI Reader that stores a dataset's data card as a row in the `google_datacard` table.
     Input datacard should follow template in `examples/test/template_dc_google.yml`

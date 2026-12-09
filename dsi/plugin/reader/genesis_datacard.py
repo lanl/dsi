@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from dsi.plugin.reader import FileReader
 
 
-class GenesisDatacard(FileReader):
+class Genesis_Datacard(FileReader):
     """
     DSI Reader that stores a dataset's data card as a row in the `genesis_datacard` table.
     Input datacard should follow distributed template model card.

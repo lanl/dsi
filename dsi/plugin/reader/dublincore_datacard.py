@@ -4,7 +4,7 @@ from pandas import DataFrame
 from dsi.plugin.reader import FileReader
 
 
-class DublinCoreDatacard(FileReader):
+class DublinCore_Datacard(FileReader):
     """
     DSI Reader that stores a dataset's data card as a row in the `dublin_core_datacard` table.
     Input datacard should follow template in `examples/test/template_dc_dublin_core.xml`

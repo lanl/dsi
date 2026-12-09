@@ -4,7 +4,7 @@ from pandas import DataFrame
 
 from dsi.plugin.reader import FileReader
 
-class SchemaOrgDatacard(FileReader):
+class Schema_Org_Datacard(FileReader):
     """
     DSI Reader that stores a dataset's data card as a row in the `schema_org_datacard` table.
     Input datacard should follow template in `examples/test/template_dc_schema_org.json`
