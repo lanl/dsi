@@ -1,0 +1,21 @@
+name: plugin module check
+
+on:
+  push:
+    branches:
+    - main
+  pull_request:
+    branches:
+    - main
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - name: Set up Python 3.11
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.11'
+    - name: Check readers define __init__/add_rows and writers define __init__/get_rows
+      run: python .github/scripts/check_modules.py plugin
