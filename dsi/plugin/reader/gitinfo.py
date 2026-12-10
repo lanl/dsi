@@ -8,7 +8,7 @@ class GitInfo(Environment):
     Adds the current git remote and git commit to metadata.
     """
 
-    def __init__(self, git_repo_path='./') -> None:
+    def __init__(self, git_repo_path='./', **kwargs) -> None:
         """ Initializes the git repo in the given directory and access to git commands """
         super().__init__()
         import git.exc

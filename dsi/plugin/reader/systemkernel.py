@@ -22,7 +22,7 @@ class SystemKernel(Environment):
     6. Container information, if containerized
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *kwargs) -> None:
         """Initialize SystemKernel with initial provenance info."""
         super().__init__()
 
