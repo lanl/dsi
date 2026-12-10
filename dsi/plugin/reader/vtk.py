@@ -12,7 +12,7 @@ except ImportError:
 
 from dsi.plugin.reader import FileReader
 
-class VTK_Reader(FileReader):
+class VTK(FileReader):
     """
     A DSI Reader that reads in VTK data -- can be vtk,vti,vtm,vtu data
     """

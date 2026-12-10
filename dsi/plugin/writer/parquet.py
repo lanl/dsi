@@ -4,7 +4,7 @@ from pyarrow import parquet as pq
 
 from dsi.plugin.writer import FileWriter
 
-class Parquet_Writer(FileWriter):
+class Parquet(FileWriter):
     """
     DSI Writer to output certain data as a Parquet file
     """

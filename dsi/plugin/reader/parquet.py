@@ -6,7 +6,7 @@ from pyarrow import parquet as pq
 from dsi.plugin.reader import FileReader
 
 
-class Parquet_Reader(FileReader):
+class Parquet(FileReader):
     """
     DSI Reader that loads data stored in a Parquet file as a table. Users can choose to specify the table name upon reading too.
     """

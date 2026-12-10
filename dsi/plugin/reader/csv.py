@@ -5,7 +5,7 @@ from pandas import DataFrame, read_csv, concat
 from dsi.plugin.reader import FileReader
 
 
-class Csv_Reader(FileReader):
+class Csv(FileReader):
     """
     A DSI Reader that reads in CSV data
     """

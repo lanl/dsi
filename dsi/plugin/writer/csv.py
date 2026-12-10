@@ -2,7 +2,7 @@ import pandas as pd
 
 from dsi.plugin.writer import FileWriter
 
-class Csv_Writer(FileWriter):
+class Csv(FileWriter):
     """
     DSI Writer to output queries as CSV data
     """
