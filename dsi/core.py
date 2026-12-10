@@ -727,3 +727,244 @@ class Terminal:
             return True
         except (PermissionError, OSError):
             return False
+
+
+    def find_table(self, query_object):
+        """
+        Find all tables whose name matches `query_object` in the first loaded backend.
+
+        `query_object` : str
+            The object to search for in the backend. HAS TO BE A str.
+
+        `return` : list
+            A list of backend-specific result objects, each representing a match for `query_object`.
+            The structure of each object depends on the backend implementation.
+
+            - Refer to the first loaded backend's documentation to understand the structure of the objects in this list
+        """
+        if self.debug_level != 0:
+            self.logger.info("-------------------------------------")
+            self.logger.error(f'Finding all tables whose name matches `{query_object}` in the first loaded backend')
+        if len(self.loaded_backends) == 0:
+            if self.debug_level != 0:
+                self.logger.error('Need to load a valid backend before performing a find on it')
+            raise NotImplementedError('Need to load a valid backend before performing a find on it')
+        backend = self.loaded_backends[0]
+        if not self.valid_backend(backend):
+            if self.debug_level != 0:
+                self.logger.error("Error in find table function: First loaded backend needs to have data to be able to find data from it")
+            raise RuntimeError("Error in find table function: First loaded backend needs to have data to be able to find data from it")
+        start = datetime.now(UTC)
+        return_object = backend.find_table(query_object)
+        return self.find_helper(query_object, return_object, start, "table ")
+
+
+
+    ## DEPRECATING SOON - USE QUERY INSTEAD
+    def find_column(self, query_object, range = False):
+        """
+        Find all columns whose name matches `query_object` in the first loaded backend.
+
+        `query_object` : str
+            The object to search for in the backend. HAS TO BE A str.
+
+        `range`: bool, optional, default False.
+            If True, then data-range of all numerical columns which match `query_object` is included in return
+
+            If False, then data for each column that matches `query_object` is included in return
+
+        `return` : list
+            A list of backend-specific result objects, each representing a match for `query_object`.
+            The structure of each object depends on the backend implementation.
+
+            - Refer to the first loaded backend's documentation to understand the structure of the objects in this list
+        """
+        if self.debug_level != 0:
+            self.logger.info("-------------------------------------")
+            self.logger.error(f'Finding all columns whose name matches `{query_object}` in the first loaded backend')
+        if len(self.loaded_backends) == 0:
+            if self.debug_level != 0:
+                self.logger.error('Need to load a valid backend before performing a find on it')
+            raise NotImplementedError('Need to load a valid backend before performing a find on it')
+        backend = self.loaded_backends[0]
+        if not self.valid_backend(backend):
+            if self.debug_level != 0:
+                self.logger.error("Error in find column function: First loaded backend needs to have data to be able to find data from it")
+            raise RuntimeError("Error in find column function: First loaded backend needs to have data to be able to find data from it")
+        start = datetime.now(UTC)
+        return_object = backend.find_column(query_object, range=range)
+        return self.find_helper(query_object, return_object, start, "column ")
+
+
+
+    ## Deprecating soon -- backend function still exists, but is within query_artifacts now
+    def find_cell(self, query_object, row = False):
+        """
+        Find all cells that match the `query_object` in the first loaded backend.
+
+        `query_object` : any
+            The object to search for in the backend. Can be of any type, including str, float, or int.
+
+        `row` : bool, default=False
+            If True, includes the entire row of data for each matching cell in return.
+
+            If False, includes only the value of the matching cell
+
+        `return` : list
+            A list of backend-specific result objects, each representing a match for `query_object`.
+            The structure of each object depends on the backend implementation.
+
+            - Refer to the first loaded backend's documentation to understand the structure of the objects in this list
+        """
+        if self.debug_level != 0:
+            self.logger.info("-------------------------------------")
+            self.logger.error(f'Finding all cells which match `{query_object}` in the first loaded backend')
+        if len(self.loaded_backends) == 0:
+            if self.debug_level != 0:
+                self.logger.error('Need to load a valid backend before performing a find on it')
+            raise NotImplementedError('Need to load a valid backend before performing a find on it')
+        backend = self.loaded_backends[0]
+        if not self.valid_backend(backend):
+            if self.debug_level != 0:
+                self.logger.error("First loaded backend needs to have data to be able to find data from it")
+            raise RuntimeError("First loaded backend needs to have data to be able to find data from it")
+        start = datetime.now(UTC)
+        return_object = backend.find_cell(query_object, row=row)
+        return self.find_helper(query_object, return_object, start, "cell ")
+
+
+
+    ## DEPRECATING SOON -- ALL FIND FUNCTIONS DEPRECATED OR WITHIN QUERY NOW
+    # Internal function to return found objects or print errors.
+    def find_helper(self, query_object, return_object, start, find_type):
+        """
+        **Users should not call this. Used internally.**
+
+        Helper function to print/log information for all core find functions: find(), find_table(), find_column(), find_cell()
+        """
+        val = f"'{query_object}'" if isinstance(query_object, str) else query_object
+        print(f"Finding all {find_type}matches of {val} in first backend loaded")
+        if isinstance(return_object, str):
+            if self.debug_level != 0:
+                self.logger.warning(return_object)
+            print("WARNING:", return_object)
+            return_object = None
+        end = datetime.now(UTC)
+        if self.debug_level != 0:
+            self.logger.info(f"Runtime: {end-start}")
+        return return_object
+
+
+
+    ## Deprecating soon -- backend function still exists, but is within query_artifacts now
+    def find_relation(self, query_object):
+        """
+        Finds all rows in the first table of the first loaded backend that satisfy a column-level condition.
+        `query_object` must include a column, operator, and value to define a valid relational condition.
+
+        `query_object` : str
+            A relational expression combining column, operator, and value.
+            Ex: "age > 4", "age < 4", "age >= 4", "age <= 4", "age = 4", "age == 4", "age != 4", "age (4, 8)", "age ~ 4", "age ~~ 4".
+
+        `return` : list
+            A list of backend-specific result objects, each representing a row that satisfies the relation.
+            The structure of each object depends on the backend implementation.
+
+            - Refer to the first loaded backend's documentation to understand the structure of the objects in this list
+        """
+        if self.debug_level != 0:
+            self.logger.info("-------------------------------------")
+            self.logger.error(f'Finding all rows in the first table of the first loaded backend where {query_object}')
+        if len(self.loaded_backends) == 0:
+            if self.debug_level != 0:
+                self.logger.error('Need to load a valid backend before performing a find on it')
+            raise NotImplementedError('Need to load a valid backend before performing a find on it')
+        backend = self.loaded_backends[0]
+        if not self.valid_backend(backend):
+            if self.debug_level != 0:
+                self.logger.error("First loaded backend needs to have data to be able to find data from it")
+            raise RuntimeError("First loaded backend needs to have data to be able to find data from it")
+        start = datetime.now(UTC)
+
+        if not isinstance(query_object, str):
+            raise TypeError("`query_object` must be a string")
+        print(f"Finding all rows in the first loaded backend where {query_object}")
+        query_object = query_object.replace("\\'", "'") if "\\'" in query_object else query_object
+        query_object = query_object.replace('\\"', '"') if '\\"' in query_object else query_object
+
+        def is_literal(s):
+            return s.startswith("'") and s.endswith("'")
+        def wrap_in_quotes(value):
+            value = value[1:-1] if is_literal(value) else value
+            return "'" + re.sub(r"(?<!')'(?!')", "''", value) + "'"
+
+        operators = ['==', '!=', '>=', '<=', '=', '<', '>', '(', '~', '~~']
+        if not any(op in query_object for op in operators):
+            raise ValueError("`query_object` is missing an operator to compare the column to a value.")
+        result = self.manual_string_parsing(query_object)
+        if len(result) == 1:
+            raise ValueError("Could not identify the operator in `query_object`. The operator cannot be nested in double quotes")
+        elif len(result) == 2:
+            raise ValueError("Input must include a column, operator, and value. Operator cannot be enclosed in quotes.")
+        elif len(result) == 3 and not is_literal(result[2]) and any(op in result[2] for op in operators):
+            extra = "or partial match [~,~~]. If matching value has an operator in it, make sure to wrap all in single quotes."
+            raise ValueError(f"Only one operation allowed. Inequality [<,>,<=,>=,!=], equality [=,==], range [()], {extra}")
+        elif len(result) == 3 and result[2].startswith('"') and result[2].endswith('"'):
+            raise ValueError("The value in the relational find() cannot be enclosed in double quotes")
+
+        column_name = result[0]
+        relation = result[1] + result[2]
+        if "'" in column_name:
+            raise ValueError("Cannot have a single quote as part of a column name")
+        if "'" in result[2] and result[2].count("'") % 2 != 0:
+            raise TypeError("Found an unmatched single quote. For apostrophes use 2 single quotes. Ex: he's -> he''s NOT he\"s")
+        elif len(result) == 3 and result[1] == '(':
+            start_msg = f"When applying a range-based find on '{column_name}' using (),"
+            if ',' not in result[2]:
+                raise ValueError(f"{start_msg} values must be separated by a comma.")
+            elif ')' != result[2][-1]:
+                raise ValueError(f"{start_msg} it must end with closing parenthesis.")
+            elif (result[2][result[2].rfind("'"):] if "'" in result[2] else result[2]).count(')') > 1:
+                raise ValueError("Only one operation per find. Inequality [<,>,<=,>=,!=], equality [=,==], range [()], or partial match [~,~~].")
+
+            values = result[2][:-1].strip()
+            if values[0] == '"' or values[-1] == '"':
+                raise ValueError("Neither value in the range-based find can be enclosed in double quotes. Only single quotes")
+            if "'" not in values or ("'" in values and not is_literal(values)):
+                if values.count(',') > 1 or ' ' in values.replace(', ', ','):
+                    raise ValueError("Range-based finds require multi-word values to be enclosed in single quotes")
+            values = re.sub(r"\s*,\s*(?=(?:[^']*'[^']*')*[^']*$)", ",", values)
+            values = re.split(r",(?=(?:[^']*'[^']*')*[^']*$)", values)
+            if '' in values or len(values) != 2:
+                raise ValueError("There needs to be two values for the range find. Ex: (1,2)")
+            relation = f"({wrap_in_quotes(values[0])},{wrap_in_quotes(values[1])})"
+            if values[0] > values[1]:
+               raise ValueError(f"Invalid input range: '{relation}'. The lower value must come first.")
+        else:
+            relation = f"{result[1]} {wrap_in_quotes(result[2])}"
+        
+        try:
+            return_object = backend.find_relation(column_name, relation)
+        except Exception as e:
+            if self.debug_level != 0:
+                self.logger.error(f"Error finding data with this condition due to {e!s}")
+            raise
+        if isinstance(return_object, str):
+            if self.debug_level != 0:
+                self.logger.warning(return_object)
+            print("WARNING:", return_object)
+            return_object = None
+        elif isinstance(return_object, list) and return_object and isinstance(return_object[0], str):
+            err_msg = f"'{column_name}' appeared in more than one table. Can only find if '{column_name}' is in one table"
+            if self.debug_level != 0:
+                self.logger.warning(err_msg)
+            print(f"WARNING: {err_msg}")
+            print("Try using `artifact_handler('query', query = )` to retrieve the matching rows for a specific table")
+            print("These are recommended inputs for artifact_handler():")
+            for cond_query in return_object:
+                print(f" - {cond_query}")
+            return_object = None
+        end = datetime.now(UTC)
+        if self.debug_level != 0:
+            self.logger.info(f"Runtime: {end-start}")
+        return return_object
