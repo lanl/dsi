@@ -89,6 +89,15 @@ class NDP(Webserver):
         self._dataset_id_map = {}
         self._dataset_title_map = {}
 
+        if params is not None and not isinstance(params, dict):
+            if not isinstance(params, list):
+                raise TypeError("'params' must be a dictionary or a list of dictionaries.\n"
+                                "Single query example: params={'keywords': 'temperature', 'limit': 5}\n"
+                                "Multiple queries example: params=[{'keywords': 'temp'}, {'organization': 'NASA'}]")
+            if not all(isinstance(p, dict) for p in params):
+                raise TypeError("'params' list must contain only dictionaries.\n"
+                                "Example: params=[{'keywords': 'temperature'}, {'organization': 'NASA'}]")
+
         self._loaded = False
         self.params = params or {}
         self.validate_error_msg = None
