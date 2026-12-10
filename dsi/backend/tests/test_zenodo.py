@@ -1306,11 +1306,6 @@ def test_zenodo_ingest_artifacts_read_only(empty_backend):
         empty_backend.ingest_artifacts({})
 
 
-def test_zenodo_notebook_not_implemented(empty_backend):
-    with pytest.raises(NotImplementedError):
-        empty_backend.notebook()
-
-
 # =============================================================================
 # 13) Empty Results
 # =============================================================================

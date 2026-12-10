@@ -393,15 +393,6 @@ def test_osti_combined_filters(backend):
 # =============================================================================
 
 
-def test_osti_notebook(backend):
-    """Test that notebook() throws NotImplementedError."""
-    try:
-        backend.notebook()
-        assert False
-    except NotImplementedError: # should throw error
-        assert True
-
-
 def test_osti_close():
     """Test close() without destroying the shared backend used by other tests."""
     local = OSTI.__new__(OSTI)

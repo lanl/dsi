@@ -1571,13 +1571,6 @@ class NDP(Webserver):
         print()
 
 
-    def notebook(self, **kwargs):
-        """
-        Notebook generation not supported for NDP backend.
-        """
-        raise NotImplementedError("Notebook generation not supported for NDP backend")
-
-
     # ----------------------------------------------------------------------
     # Lifecycle
     # ----------------------------------------------------------------------

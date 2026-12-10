@@ -505,12 +505,6 @@ class DuckDB(Filesystem):
 
 
 
-    def notebook(self, interactive=False):
-        """Notebook generation is not supported for DuckDB backend"""
-        raise NotImplementedError("Notebook generation not supported for DuckDB backend")
-
-
-
     def process_artifacts(self, only_units_relations = False):
         """
         Reads data from the DuckDB database into a nested OrderedDict.

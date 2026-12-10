@@ -966,8 +966,3 @@ def test_rcsbpdb_ingest_artifacts_read_only(empty_backend):
 def test_rcsbpdb_query_artifacts_not_implemented(empty_backend):
     with pytest.raises(NotImplementedError):
         empty_backend.query_artifacts("10.2210/pdb1cbs/pdb")
-
-
-def test_rcsbpdb_notebook_not_implemented(empty_backend):
-    with pytest.raises(NotImplementedError):
-        empty_backend.notebook()

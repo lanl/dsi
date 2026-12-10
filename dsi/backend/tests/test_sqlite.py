@@ -46,17 +46,6 @@ def test_artifact_get_table():
     correct_output = [[1, 3], [2, 2], [3, 1]]
     assert get_data.values.tolist() == correct_output == query_data.values.tolist()
 
-def test_artifact_notebook():
-    valid_middleware_datastructure = OrderedDict({"wildfire": OrderedDict({'foo':[1,2,3],'bar':[3,2,1]})})
-    dbpath = 'test_artifact.db'
-    if os.path.exists(dbpath):
-        os.remove(dbpath)
-    store = Sqlite(dbpath)
-    store.ingest_artifacts(valid_middleware_datastructure)
-    store.notebook()
-    store.close()
-    assert True
-
 def test_artifact_process():
     valid_middleware_datastructure = OrderedDict({"wildfire": OrderedDict({'foo':[1,2,3],'bar':[3,2,1]})})
     dbpath = 'test_artifact.db'

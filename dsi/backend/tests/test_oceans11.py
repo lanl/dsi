@@ -659,12 +659,3 @@ def test_oceans11_close_without_network():
     assert len(instance._dataset_id_map) == 0
     assert len(instance._dataset_title_map) == 0
     assert len(instance._dataset_table_map) == 0
-
-
-def test_oceans11_notebook(backend):
-    """Test notebook is currently a no-op."""
-    try:
-        backend.notebook()
-        assert False
-    except NotImplementedError: # should throw error
-        assert True

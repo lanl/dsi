@@ -1338,13 +1338,6 @@ class OSTI(Webserver):
         )
 
 
-    def notebook(self, **kwargs):
-        """
-        **Notebook generation not supported for OSTI backend.**
-        """
-        raise NotImplementedError("Notebook generation not supported for OSTI backend")
-
-
     # ----------------------------------------------------------------------
     # Lifecycle
     # ----------------------------------------------------------------------

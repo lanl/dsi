@@ -361,13 +361,6 @@ class Zenodo(Webserver):
         return pd.DataFrame(table)
 
 
-    def notebook(self, **kwargs):
-        """
-        Notebook generation is not supported for the Zenodo backend.
-        """
-        raise NotImplementedError("Notebook generation is not supported for the Zenodo backend.")
-
-
     def process_artifacts(self, **kwargs):
         if not self._loaded:
             return OrderedDict()
