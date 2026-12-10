@@ -26,6 +26,19 @@ warnings.filterwarnings("ignore", category=InsecureRequestWarning)
 
 logger = logging.getLogger(__name__)
 
+TEMP_DB = ".temp_dsi.db"
+BACKEND_EXTENSIONS = {"sqlite": (".db", ".sqlite", ".sqlite3"), "duckdb": (".db", ".duckdb")}
+
+DATA_SOURCE_KWARGS = {"filename", "filenames", "folder_path", "git_repo_path", "collection"}
+READER_ALIASES = {
+    "dublincoredatacard": "DublinCore_Datacard",
+    "schemaorgdatacard":  "Schema_Org_Datacard",
+    "googledatacard":     "Google_Datacard",
+    "genesisdatacard":    "Genesis_Datacard",
+}
+EMPTY_INPUT_READERS = {"hostname", "systemkernel"}
+NOT_FILE_READERS = {"schema", "dictionary", "dataframe"}
+
 class DSI:
     '''
     A user-facing interface for DSI's Core middleware.
@@ -33,7 +46,7 @@ class DSI:
     The DSI Class abstracts Core.Terminal for managing metadata and Core.Sync for data management and movement.
     '''
 
-    def __init__(self, filename = ".temp_dsi.db", backend_name = "Sqlite", **kwargs):
+    def __init__(self, filename = TEMP_DB, backend_name = "Sqlite", **kwargs):
         """
         Initializes DSI by activating a backend for data operations; default is a Sqlite backend for temporary data analysis.
         If users specify `filename`, data is saved to a permanent backend file.
@@ -52,7 +65,7 @@ class DSI:
                 - If backend_name = "Oceans11" → No filename input (read-only backend)
                 - If backend_name = "Zenodo" → No filename input (read-only backend)
                 - If backend_name = "Denodo" → No filename input (read-only backend)
-            
+
         `backend_name` : str, optional, default is "Sqlite".
             Name of the backend to activate.
 
@@ -65,179 +78,100 @@ class DSI:
         self.schema_read = False
         self.schema_tables = set()
         self.loaded_tables = set()
+        self.vcs = None
 
         self.silence_messages = kwargs.pop('silence_messages', False)
 
         if backend_name.endswith(".py"):
             if not os.path.exists(backend_name):
-                raise RuntimeError("backend() ERROR: `backend_name` must be a valid filepath to the custom backend. Please check again.")
-            
-            self.database_name = filename if filename != ".temp_dsi.db" else None
-
-            parsed_data = None
-            try:
-                with open(backend_name, "r", encoding="utf-8") as external_reader:
-                    parsed_data = ast.parse(external_reader.read(), filename=backend_name)
-            except Exception:
-                raise RuntimeError("backend() Error: Could not read the Python file with the external backend.")
-            
-            class_name = None
-            init_params = []
-            custom_read_only = None
-            for node in parsed_data.body:
-                if isinstance(node, ast.ClassDef):
-                    class_name = node.name
-
-                    functions = {}
-                    for item in node.body:
-                        if isinstance(item, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "read_only" for t in item.targets):
-                            value = ast.literal_eval(item.value)
-                            if not isinstance(value, bool):
-                                raise RuntimeError("backend() Error: `read_only` must be True or False.")
-                            custom_read_only = value                        
-                        elif isinstance(item, ast.FunctionDef):
-                            functions[item.name] = item.args
-
-                    if "__init__" in functions:
-                        arg_names = [a.arg for a in functions["__init__"].args]
-                        if arg_names and arg_names[0] == "self":
-                            arg_names = arg_names[1:]
-
-                        init_params = arg_names + [a.arg for a in functions["__init__"].kwonlyargs]
-
-            if class_name is None:
-                raise RuntimeError("backend() Error: The external backend must be structured as a Class in the Python script.")
-            if custom_read_only is None:
-                raise RuntimeError("backend() Error: The external backend class must define `read_only` = True/False")
-            self.read_only_flag = custom_read_only
-            
-            updated = {}
-            for param in init_params:
-                if any(f in param.lower() for f in ["file", "folder", "path", "filename"]):
-                    updated[param] = filename
+                raise RuntimeError("DSI() ERROR: `backend_name` must be a valid filepath to the custom backend. Please check again.")
 
             try:
-                external_backend_name = class_name
-                self.t.add_external_python_module('backend', external_backend_name, backend_name)
-                self.t.load_module('backend', external_backend_name, 'back-write', **updated, **kwargs)
+                with open(backend_name, "r", encoding="utf-8") as f:
+                    parsed_data = ast.parse(f.read(), filename=backend_name)
             except Exception as e:
-                if e.args:
-                    e.args = (f'backend ERROR: {str(e.args[0])}',) + e.args[1:]
-                raise
+                raise RuntimeError("DSI() ERROR: Could not read the Python file with the external backend.") from e
 
-        else:
-            backend_module = self.t.module_collection['backend'].get(f"dsi.backends.{backend_name.lower()}")
-            if backend_module is None:
-                if backend_name.lower() == "duckdb":
-                    raise RuntimeError("To use the DuckDB backend, download the DuckDB package with 'pip install duckdb'")
-                raise RuntimeError("Please check the 'backend_name' argument as it is not supported by DSI\n"
-                                    "Eligible backend_names are: Sqlite, DuckDB, NDP, OSTI, Oceans11, RCSBPDB, Zenodo")
-            
-            backend_class = next(cls for name, cls in inspect.getmembers(backend_module, inspect.isclass)
-                                 if cls.__module__ == backend_module.__name__ and cls.__name__.lower() == backend_name.lower())
+            # the backend is the class that declares `read_only`
+            class_name = next((node.name for node in parsed_data.body if isinstance(node, ast.ClassDef) and
+                               any(isinstance(item, ast.Assign) and 
+                                   any(isinstance(t, ast.Name) and t.id == "read_only" for t in item.targets)
+                                for item in node.body)), None)
+            if class_name is None:
+                raise RuntimeError("DSI() ERROR: The external backend must be a class that defines `read_only = True/False`")
+
             try:
-                self.read_only_flag = backend_class.read_only
-            except AttributeError:
-                raise RuntimeError(f"'{backend_class.__name__}' is missing required class variable 'read_only'") from None
+                self.t.add_external_python_module('backend', class_name, backend_name)
+                backend_class = self.t._get_class('backend', class_name)
+            except Exception as e:
+                self.t._prefix_error(e, 'DSI() ERROR')
+                raise
+            if not isinstance(backend_class.read_only, bool):
+                raise RuntimeError("DSI() ERROR: `read_only` in the external backend must be True or False.")
+            self.read_only_flag = backend_class.read_only
+            self.database_name = None if self.read_only_flag or filename == TEMP_DB else filename
+
+            params = inspect.signature(backend_class).parameters
+            load_kwargs = {p: filename for p in params if any(h in p.lower() for h in ("file", "folder", "path"))}
+            clash = set(load_kwargs) & set(kwargs)
+            if clash:
+                raise ValueError(f"DSI() ERROR: Use the 'filename' argument instead of passing {', '.join(sorted(clash))}")
+            backend_name = class_name
+        else:
+            if backend_name.lower() not in self.t.module_collection['backend']:
+                raise RuntimeError("Please check the 'backend_name' argument as it is not supported by DSI.\n"
+                                    f"Supported backends are: {', '.join(self.t.module_collection['backend'])}") from None
+            if backend_name.lower() in {"gufi", "hpss", "sqlalchemy"}:
+                raise RuntimeError("This backend cannot be loaded through DSI() as it is non-standard")
+            try:
+                backend_class = self.t._get_class('backend', backend_name)
+            except ImportError:
+                raise RuntimeError(f"The {backend_name} backend needs an optional package. "
+                                   "Please install requirements.heavy.txt") from None
+
+            backend_name = backend_class.__name__
+            self.read_only_flag = backend_class.read_only
             
-            # Handle in-memory backends (NDP, OSTI, Oceans11, RCSBPDB, Zenodo and Denodo)
+            # Handle read-only backends (currently only Webserver backends)
             if self.read_only_flag:
                 self.database_name = None
-
-                if backend_name.lower() == "ndp":
-                    backend_name = "NDP"
-                    query_params = kwargs.pop('params', None)
-                    
-                    # Validate params is a dict or list of dicts
-                    if isinstance(query_params, dict): # Single query
-                        pass
-                    elif isinstance(query_params, list): # Multiple queries - validate each is a dict
-                        if not all(isinstance(p, dict) for p in query_params):
-                            raise TypeError(
-                                "'params' list must contain only dictionaries.\n"
-                                "Example: params=[{'keywords': 'temperature'}, {'organization': 'NASA'}]"
-                            )
-                    else:
-                        raise TypeError(
-                            "'params' must be a dictionary or a list of dictionaries.\n"
-                            "Single query example: params={'keywords': 'temperature', 'limit': 5}\n"
-                            "Multiple queries example: params=[{'keywords': 'temp'}, {'organization': 'NASA'}]"
-                        )
-                elif backend_name.lower() == "osti":
-                    backend_name = "OSTI"
-                    query_params = kwargs.pop("params", {})
-                elif backend_name.lower() == "oceans11":
-                    backend_name = "Oceans11"
-                    query_params = kwargs.pop("params", {})
-                elif backend_name.lower() == "rcsbpdb":
-                    backend_name = "RCSBPDB"
-                    query_params = kwargs.pop("params", {})
-                elif backend_name.lower() == "zenodo":
-                    backend_name = "Zenodo"
-                    query_params = kwargs.pop("params", {})
-                elif backend_name.lower() == "denodo":
-                    backend_name = "Denodo"
-                    query_params = kwargs.pop("params", {})
-                else:
-                    raise NotImplementedError("The currently supported read-only backends are NDP, OSTI, RCSBPDB, Zenodo, Denodo and Oceans11")
-                
-                try:
-                    # Pass query params as 'params' argument
-                    self.t.load_module('backend', backend_name, 'back-read', params=query_params, **kwargs)
-                except Exception as e:
-                    if e.args:
-                        e.args = (f"backend ERROR: {str(e.args[0])}",) + e.args[1:]
-                    raise
+                load_kwargs = {'params': kwargs.pop('params', {})}
 
             # Handle file-based backends (Sqlite, DuckDB)
             else:
-                if "/" in filename:
-                    create_bool = self.t.can_create_file_here(filename.rsplit("/", 1)[0])
-                else:
-                    create_bool = self.t.can_create_file_here()
-                if create_bool is False:
-                    raise RuntimeError("Cannot initialize DSI due to write permissions in this directory. Please try elsewhere.")
+                directory = os.path.dirname(filename) or "."
+                if not os.path.isdir(directory):
+                    raise RuntimeError(f"DSI() ERROR: The directory '{directory}' does not exist. Please create it or choose another path.")
+                if not self.t.can_create_file_here(directory):
+                    raise RuntimeError("DSI() ERROR: Cannot initialize DSI due to write permissions in this directory. Please try elsewhere.")
 
-                if filename == ".temp_dsi.db" and os.path.exists(filename):
+                if filename != TEMP_DB and backend_name.lower() in BACKEND_EXTENSIONS:
+                    if os.path.splitext(filename)[1].lower() not in BACKEND_EXTENSIONS[backend_name.lower()]:
+                        filename += ".db"
+
+                if filename == TEMP_DB and os.path.exists(filename):
                     os.remove(filename)
 
-                if filename != ".temp_dsi.db" and os.path.exists(filename):
-                    backend_type = self.t.identify_backend(filename)
-                    if backend_type is not None:
-                        backend_name = backend_type
-                    else:
-                        raise RuntimeError(f"Cannot initialize DSI with the file: {filename}. It is not a valid DSI backend.")
-                elif filename != ".temp_dsi.db" and backend_name.lower() == "sqlite":
-                    file_extension = filename.rsplit(".", 1)[-1] if '.' in filename else ''
-                    if file_extension.lower() not in ["db", "sqlite", "sqlite3"]:
-                        filename += ".db"
-                elif filename != ".temp_dsi.db" and backend_name.lower() == "duckdb":
-                    file_extension = filename.rsplit(".", 1)[-1] if '.' in filename else ''
-                    if file_extension.lower() not in ["db", "duckdb"]:
-                        filename += ".db"
+                elif os.path.exists(filename) and os.path.getsize(filename) > 0:
+                    backend_name = self.t.identify_backend(filename)
+                    if backend_name is None:
+                        raise RuntimeError(f"DSI() ERROR: Cannot initialize DSI with the file: {filename}. It is not a valid DSI backend.")
                 self.database_name = filename
+                load_kwargs = {'filename': filename}
 
-                try:
-                    if backend_name.lower() == 'sqlite':
-                        self.t.load_module('backend','Sqlite','back-write', filename=filename, **kwargs)
-                    elif backend_name.lower() == 'duckdb':
-                        self.t.load_module('backend','DuckDB','back-write', filename=filename, **kwargs)
-                except Exception as e:
-                    if e.args:
-                        e.args = (f"backend ERROR: {str(e.args[0])}",) + e.args[1:]
-                    raise
-
-        self.main_backend_obj = self.t.loaded_backends[0]
-        if backend_name.lower() == "duckdb":
-            backend_name = "DuckDB"
+        try:
+            self.t.load_backend(backend_name, **load_kwargs, **kwargs)
+        except Exception as e:
+            self.t._prefix_error(e, 'DSI() ERROR')
+            raise
+        self.main_backend_obj = self.t.loaded_backend
 
         if self.read_only_flag:
             msg = f"Created an instance of DSI with the {backend_name} read-only backend"
-        elif filename != ".temp_dsi.db":
-            msg = f"Created an instance of DSI with the {backend_name} backend: {filename}"
+        elif filename != TEMP_DB:
+            msg = f"Created an instance of DSI with the {backend_name} backend: {filename if self.database_name else ""}"
         else:
             msg = "Created an instance of DSI"
-        self.vcs = None
         logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
 
 
@@ -286,41 +220,44 @@ class DSI:
         if filename:
             if self.read_only_flag:
                 backend_name = self.main_backend_obj.__class__.__name__
-                raise RuntimeError(f"{backend_name} is a read-only backend. A relational schema cannot be added.")
+                raise RuntimeError(f"schema() ERROR: {backend_name} is a read-only backend. A relational schema cannot be added.")
             
             if not os.path.exists(filename):
                 raise RuntimeError("schema() ERROR: Input schema file must have a valid filepath. Please check again.")
-            if "dsi_relations" in self.t.active_metadata:
+            if self.schema_read:
                 raise RuntimeError("schema() ERROR: There is already a complex schema in memory. First load all its associated files.")
 
-            self.t.load_module('plugin', 'Schema', 'reader', filename=filename)
+            try:
+                self.t.load_reader('Schema', filename=filename)
+            except Exception as e:
+                self.t._prefix_error(e, 'schema() ERROR')
+                raise
 
-            pk_tables = set(t[0] for t in self.t.active_metadata["dsi_relations"]["primary_key"])
-            fk_tables = set(t[0] for t in self.t.active_metadata["dsi_relations"]["foreign_key"] if t[0] is not None)
+            relations = self.t.active_metadata["dsi_relations"]
+            pk_tables = {t[0] for t in relations["primary_key"]}
+            fk_tables = {t[0] for t in relations["foreign_key"] if t[0] is not None}
             all_schema_tables = pk_tables.union(fk_tables)
-            
-            has_data = self.t.valid_backend(self.main_backend_obj)
-            if has_data and all_schema_tables.issubset(set(self.list(True))):
+            if not all_schema_tables:
+                self._discard_pending()
+                raise ValueError(f"schema() ERROR: {filename} does not define any primary or foreign key relations.")
+
+            existing = set(self.list(True)) if self.t.valid_backend(self.main_backend_obj) else set()
+            if all_schema_tables <= existing:
                 try:
-                    self.t.artifact_handler(interaction_type='ingest')
+                    self.t.ingest()
                 except Exception as e:
-                    if e.args:
-                        e.args = (f'schema() ERROR: {str(e.args[0])}',) + e.args[1:]
+                    self._discard_pending()
+                    self.t._prefix_error(e, 'schema() ERROR')
                     raise
-                self.t.active_metadata = OrderedDict()
-                self.schema_read = False
-                self.schema_tables = set()
-                self.loaded_tables = set()
+                self._discard_pending()
             else:
                 self.schema_read = True
-                self.schema_tables = all_schema_tables
+                self.schema_tables = all_schema_tables - existing
 
             msg = f"Successfully loaded the schema file: {filename}"
             logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
         else:
-            fnull = open(os.devnull, 'w')
-            with redirect_stdout(fnull):
-                return self.t.get_schema()
+            return self.t.get_schema()
 
 
 
@@ -348,6 +285,12 @@ class DSI:
         print()
 
 
+    def _discard_pending(self):
+        """Drop everything read but not yet ingested, including a pending complex schema."""
+        self.t.active_metadata = OrderedDict()
+        self.schema_read = False
+        self.schema_tables = set()
+        self.loaded_tables = set()
 
     # in future release, make data_sources and reader_name mandatory again
     def read(self, data_sources: str | list[str] | dict | pd.DataFrame | None = None, reader_name: str | None = None, table_name = None, **kwargs):
@@ -386,161 +329,121 @@ class DSI:
         `table_name` : str, optional
             Name to assign to the loaded table.
 
-            Required when using the `Collection` reader to load an dictionary or pandas DataFrame representing only one table.
+            Required when using the `Collection` reader to load a dictionary or pandas DataFrame representing only one table.
             
             Recommended when the input file contains a single table for the `CSV`, `Parquet`, `JSON`, `VTK`, or `Ensemble` reader.
         """
         if self.read_only_flag:
             backend_name = self.main_backend_obj.__class__.__name__
-            raise RuntimeError(f"{backend_name} is a read-only backend. Data cannot be ingested.")
+            raise RuntimeError(f"read() ERROR: {backend_name} is a read-only backend. Data cannot be ingested.")
+        if not reader_name:
+            raise RuntimeError("read() ERROR: 'reader_name' is required. View eligible readers with `list_readers()`")
 
-        # only DSI-repo readers require data_sources input. Custom readers do not.
-        if isinstance(data_sources, str) and not os.path.exists(data_sources) and not reader_name.endswith(".py"):
-            raise RuntimeError("read() ERROR: The input file must be a valid filepath. Please check again.")
-        if isinstance(data_sources, list) and not all(os.path.exists(f) for f in data_sources) and not reader_name.endswith(".py"):
-            raise RuntimeError("read() ERROR: All input files must have a valid filepath. Please check again.")
-        
-        # Eventually when deprecating filename/filenames, dont allow them to be passed in as kwargs
-        # expected_data_arg = ["file", "folder", "path", "filename"]
-        # if any(any(p in key.lower() for p in expected_data_arg) for key in kwargs):
-        #     raise ValueError("read() ERROR: Use the 'data_sources' argument to pass in an input file/folder/URL/data object")
-        # if any("table" in key.lower() for key in kwargs):
-        #     raise ValueError("read() ERROR: Use the in-built 'table_name' argument to pass in an input table name")
-        
-        if "filenames" in kwargs and data_sources is None:
-            data_sources = kwargs["filenames"]
-            del kwargs["filenames"]
-        elif "filename" in kwargs and data_sources is None:
-            data_sources = kwargs["filename"]
-            del kwargs["filename"]
-        if ("filename" in kwargs or "filenames" in kwargs) and data_sources is not None:
-            raise RuntimeError("read() ERROR: ONLY use the 'data_sources' arg to pass in an input file. Cannot specify data_sources and extra filename")
+        bad_kwargs = DATA_SOURCE_KWARGS.intersection(kwargs)
+        if bad_kwargs:
+            raise ValueError("read() ERROR: Use the 'data_sources' argument to pass in an input file/folder/data object")
 
         if reader_name.endswith(".py"):
             if not os.path.exists(reader_name):
                 raise RuntimeError("read() ERROR: `reader_name` must be a valid filepath to the custom Reader. Please check again.")
 
-            parsed_data = None
             try:
                 with open(reader_name, "r", encoding="utf-8") as external_reader:
                     parsed_data = ast.parse(external_reader.read(), filename=reader_name)
-            except Exception:
-                raise RuntimeError("read() Error: Could not read the Python file with the custom Reader.")
+            except Exception as e:
+                raise RuntimeError("read() ERROR: Could not read the Python file with the custom Reader.") from e
 
             class_name = None
             init_params = []
             for node in parsed_data.body:
                 if isinstance(node, ast.ClassDef):
-                    class_name = node.name
                     functions = {item.name: item.args for item in node.body if isinstance(item, ast.FunctionDef)}
-
                     if "__init__" in functions and "add_rows" in functions:
-                        arg_names = [a.arg for a in functions["__init__"].args]
-                        if arg_names and arg_names[0] == "self":
-                            arg_names = arg_names[1:]
-
-                        init_params = arg_names + [a.arg for a in functions["__init__"].kwonlyargs]
-
+                        class_name = node.name
+                        init_args = functions["__init__"]
+                        init_params = [a.arg for a in init_args.args if a.arg != "self"] + [a.arg for a in init_args.kwonlyargs]
+                        break
             if class_name is None:
-                raise RuntimeError("read() Error: The custom Reader must be structured as a Class in the Python script.")
-            
+                raise RuntimeError("read() ERROR: The custom Reader must be a class with __init__() and add_rows() methods.")
+
             updated = {}
             for param in init_params:
-                if any(f in param.lower() for f in ["file", "folder", "path", "filename"]):
+                if any(f in param.lower() for f in ["file", "folder", "path"]):
                     updated[param] = data_sources
-                if "table" in param.lower():
+                elif "table" in param.lower():
                     updated[param] = table_name
-            
+
+            clash = set(updated) & set(kwargs)
+            if clash:
+                raise ValueError(f"read() ERROR: Use the 'data_sources'/'table_name' arguments instead of passing "
+                                 f"{', '.join(sorted(clash))} for this custom Reader")
             try:
-                self.t.add_external_python_module('plugin', class_name, reader_name)
-                self.t.load_module('plugin', class_name, 'reader', **updated, **kwargs)
+                self.t.add_external_python_module('reader', class_name, reader_name)
+                self.t.load_reader(class_name, **updated, **kwargs)
             except Exception as e:
-                if e.args:
-                    e.args = (f'read() ERROR: {str(e.args[0])}',) + e.args[1:]
+                self.t._prefix_error(e, 'read() ERROR')
                 raise
 
         else:
+            paths = [data_sources] if isinstance(data_sources, str) else data_sources if isinstance(data_sources, list) else []
+            if not all(os.path.exists(p) for p in paths):
+                raise RuntimeError("read() ERROR: All input files must have a valid filepath. Please check again.")
+
+            key = reader_name.lower()
+            if key != "collection" and READER_ALIASES.get(key, key).lower() not in self.t.module_collection['reader']:
+                raise RuntimeError("read() ERROR: Please check your 'reader_name' argument as it does not exist in DSI\n"
+                                    "     View eligible readers in the output of `list_readers()`")
             try:
-                if reader_name.lower() == "dublincoredatacard":
-                    self.t.load_module('plugin', 'DublinCoreDatacard', 'reader', filenames=data_sources, **kwargs)
-                elif reader_name.lower() == "schemaorgdatacard":
-                    self.t.load_module('plugin', 'SchemaOrgDatacard', 'reader', filenames=data_sources, **kwargs)
-                elif reader_name.lower() == "googledatacard":
-                    self.t.load_module('plugin', 'GoogleDatacard', 'reader', filenames=data_sources, **kwargs)
-                elif reader_name.lower() == "genesisdatacard":
-                    self.t.load_module('plugin', 'GenesisDatacard', 'reader', filenames=data_sources, **kwargs)
-                elif reader_name.lower() == "bueno":
-                    self.t.load_module('plugin', 'Bueno', 'reader', filenames=data_sources, **kwargs)
-                elif reader_name.lower() == "csv":
-                    self.t.load_module('plugin', 'Csv', 'reader', filenames=data_sources, table_name=table_name, **kwargs)
-                elif reader_name.lower() == "parquet":
-                    self.t.load_module('plugin', 'Parquet', 'reader', filenames=data_sources, table_name=table_name, **kwargs)
-                elif reader_name.lower() == "yaml":
-                    self.t.load_module('plugin', 'YAML', 'reader', filenames=data_sources, table_name = table_name, **kwargs)
-                elif reader_name.lower() == "yaml1":
-                    self.t.load_module('plugin', 'YAML1', 'reader', filenames=data_sources, **kwargs)
-                elif reader_name.lower() == "toml":
-                    self.t.load_module('plugin', 'TOML', 'reader', filenames=data_sources, table_name = table_name, **kwargs)
-                elif reader_name.lower() == "toml1":
-                    self.t.load_module('plugin', 'TOML1', 'reader', filenames=data_sources, **kwargs)
-                elif reader_name.lower() == "ensemble":
-                    self.t.load_module('plugin', 'Ensemble', 'reader', filenames=data_sources, table_name=table_name, **kwargs)
-                elif reader_name.lower() == "json":
-                    self.t.load_module('plugin', 'JSON', 'reader', filenames=data_sources, table_name=table_name, **kwargs)
-                elif reader_name.lower() == "vtk":
-                    self.t.load_module('plugin', 'VTK_Reader', 'reader', filenames=data_sources, table_name=table_name, **kwargs)
-                elif reader_name.lower() == "cloverleaf":
-                    self.t.load_module('plugin', 'Cloverleaf', 'reader', folder_path=data_sources, **kwargs)
-                elif reader_name.lower() == "collection":
+                if key == "collection":
                     if isinstance(data_sources, dict):
-                        self.t.load_module('plugin', 'Dictionary', 'reader', collection=data_sources, table_name=table_name, **kwargs)
-                        if isinstance(data_sources, OrderedDict):
-                            data_sources = "the Ordered Dict"
-                        else:
-                            data_sources = "the dictionary"
+                        self.t.load_reader('Dictionary', collection=data_sources, table_name=table_name, **kwargs)
+                        data_sources = "the Ordered Dict" if isinstance(data_sources, OrderedDict) else "the dictionary"
                     elif isinstance(data_sources, pd.DataFrame):
-                        self.t.load_module('plugin', 'Dataframe', 'reader', collection=data_sources, table_name=table_name, **kwargs)
+                        self.t.load_reader('Dataframe', collection=data_sources, table_name=table_name, **kwargs)
                         data_sources = "the pandas DataFrame"
                     else:
                         raise TypeError("Input object for the 'Collection' reader must be a dictionary or pandas DataFrame")
+                elif key in EMPTY_INPUT_READERS:
+                    self.t.load_reader(key, **kwargs)
+                elif key == "cloverleaf":
+                    self.t.load_reader('Cloverleaf', folder_path=data_sources, **kwargs)
+                elif key == "gitinfo":
+                    extra = {'git_repo_path': data_sources} if data_sources is not None else {}
+                    self.t.load_reader('GitInfo', **extra, **kwargs)
+                elif key in NOT_FILE_READERS:
+                    raise RuntimeError(f"'{reader_name}' cannot be used in read(). View eligible readers with `list_readers()`")
                 else:
-                    raise RuntimeError("Please check your spelling of the 'reader_name' argument as it does not exist in DSI\n"
-                                       "                            View eligible readers in the output of `list_readers()`")
-            except Exception as e:
-                if e.args:
-                    e.args = (f'read() ERROR: {str(e.args[0])}',) + e.args[1:]
+                    self.t.load_reader(READER_ALIASES.get(key, reader_name),
+                                       filenames=data_sources, table_name=table_name, **kwargs)
+            except Exception as e:              
+                self.t._prefix_error(e, 'read() ERROR')
                 raise
 
         table_keys = [k for k in self.t.new_tables if k not in ("dsi_relations", "dsi_units")]
         if self.schema_read:
-            overlap_tables = self.schema_tables & set(self.t.active_metadata.keys())
+            overlap_tables = self.schema_tables & set(table_keys)
             if not overlap_tables: # at least one table from schema in the first read()
+                for t in table_keys: # drop only this read's tables, keep the schema
+                    self.t.active_metadata.pop(t, None)
                 raise RuntimeError("read() ERROR: Users must load all associated data for a schema after loading a complex schema.")
             self.loaded_tables.update(overlap_tables)
 
-            if self.loaded_tables == self.schema_tables:
-                try:
-                    self.t.artifact_handler(interaction_type='ingest')
-                except Exception as e:
-                    if e.args:
-                        e.args = (f'read() ERROR: {str(e.args[0])}',) + e.args[1:]
-                    raise
-                self.t.active_metadata = OrderedDict()
-                self.schema_read = False
-                self.schema_tables = set()
-                self.loaded_tables = set()
-        else:
+        if not self.schema_read or self.loaded_tables == self.schema_tables:
             try:
-                self.t.artifact_handler(interaction_type='ingest')
+                self.t.ingest()
             except Exception as e:
-                if e.args:
-                    e.args = (f'read() ERROR: {str(e.args[0])}',) + e.args[1:]
+                self._discard_pending()
+                self.t._prefix_error(e, 'read() ERROR')
                 raise
-            self.t.active_metadata = OrderedDict()
+            self._discard_pending()
 
-        msg = f"Loaded {data_sources} into the tables: {', '.join(table_keys)}"
+        source = data_sources if isinstance(data_sources, (str, list)) else reader_name
+        msg = f"Loaded {source} into the tables: {', '.join(table_keys) or 'dsi_units'}"
         if len(table_keys) == 1:
-            msg.replace("the tables:", "the table:")
+            msg = msg.replace("the tables:", "the table:")
+        if self.schema_read:
+            remaining = self.schema_tables - self.loaded_tables
+            msg += f". Waiting on schema tables before ingesting: {', '.join(sorted(remaining))}"
         logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
 
 
@@ -576,11 +479,14 @@ class DSI:
         try:
             f = io.StringIO()
             with redirect_stdout(f):
-                query_data = self.t.artifact_handler(interaction_type='query', query=statement, **kwargs)
+                query_data = self.t.query(query=statement, **kwargs)
+                # query_data = self.t.artifact_handler(interaction_type='query', query=statement, **kwargs)
             output = f.getvalue()
         except Exception as e:
-            new_args = (f"query() ERROR: {e}",) + e.args[1:]
-            raise type(e)(*new_args) from None
+            self.t._prefix_error(e, 'query() ERROR')
+            raise
+            e.args = (f"query() ERROR: {e.args[0]!s}", *e.args[1:]) if e.args else ("query() ERROR",)
+            raise
 
         # this is warning output check
         if output and "WARNING" in output:
@@ -784,6 +690,8 @@ class DSI:
         query = query.replace("\\'", "'") if isinstance(query, str) and "\\'" in query else query
         query = query.replace('\\"', '"') if isinstance(query, str) and '\\"' in query else query
 
+        return self.query(query, collection, update)
+
         if not isinstance(query, str):
             raise TypeError("find() ERROR: Input must be a string.")
         operators = ['==', '!=', '>=', '<=', '=', '<', '>', '(', "~", "~~"]
@@ -870,6 +778,8 @@ class DSI:
         val = f"'{query}'" if isinstance(query, str) else query
         msg = f"Searching for all instances of {val} in the active backend"
         logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
+
+        return self.query(query, collection)
 
         fnull = open(os.devnull, 'w')
         try:
@@ -1028,7 +938,7 @@ class DSI:
             raise RuntimeError("ERROR: Cannot process() data from an empty backend. Please ensure there is data in it.")
         
         try:
-            self.t.artifact_handler(interaction_type='process')
+            self.t.process()
         except Exception as e:
             if e.args:
                 e.args = (f'process() ERROR: {str(e.args[0])}',) + e.args[1:]
@@ -1044,12 +954,9 @@ class DSI:
         try:
             fnull = open(os.devnull, 'w')
             with redirect_stdout(fnull):
-                if backend_name.lower() == 'sqlite':
-                    self.u.load_module('backend','Sqlite','back-write', filename=filename, **kwargs)
-                    backend_name = 'Sqlite'
-                elif backend_name.lower() == 'duckdb':
-                    self.u.load_module('backend','DuckDB','back-write', filename=filename, **kwargs)
-                    backend_name = 'DuckDB'
+                if backend_name.lower() in ('sqlite', 'duckdb'):
+                    self.u.load_backend(backend_name, filename=filename, **kwargs)
+                    backend_name = self.u.loaded_backend.__class__.__name__
                 else:
                     correct_backend = False
         except Exception as e:
@@ -1060,32 +967,27 @@ class DSI:
         if not correct_backend:
             raise RuntimeError("Please check the 'backend_name' argument as it is not supported by DSI\n"
                             "Eligible backend_names are: Sqlite, DuckDB")
-        
+
         try:
-            self.u.artifact_handler(interaction_type='ingest')
-        except Exception as e:
-            if e.args:
-                e.args = (f'process() ERROR: {str(e.args[0])}',) + e.args[1:]
-            raise
-        
-        try:
-            fnull = open(os.devnull, 'w')
-            with redirect_stdout(fnull):
-                self.u.close()
-                self.t.unload_module('backend',backend_name,'back-write')
-                self.t.load_module('backend',backend_name,'back-write', filename=filename)
+            self.u.ingest()
+            self.u.close()
+            self.t.load_backend(backend_name, filename=filename)
         except Exception as e: # there really shouldn't be an error here
             if e.args:
                 e.args = (f'process() ERROR: {str(e.args[0])}',) + e.args[1:]
             raise
 
+        self.main_backend_obj = self.t.loaded_backend
+        self.read_only_flag = False
+        self.database_name = filename
 
 
     def list_writers(self):
         """
         Prints a list of valid writers that can be used in the `writer_name` argument in `write()`
         """
-        print("\nValid Writers for `writer_name` in write():", self.t.VALID_WRITERS, "\n")
+        writers = [name for name in self.t.module_collection['writer']]
+        print("\nValid Writers for `writer_name` in write():", writers, "\n")
         print("ER_Diagram  : Creates a visual ER diagram image based on all tables in DSI.")
         print("Table_Plot  : Generates a plot of numerical data from a specified table.")
         print("Csv         : Exports the data of a specified table to a CSV file.")
@@ -1094,7 +996,7 @@ class DSI:
 
 
 
-    def write(self, filename, writer_name, table_name = None, **kwargs):
+    def write(self, filename: str, writer_name: str, table_name = None, **kwargs):
         """
         Exports data from the active backend using the specified `writer_name`.
 
@@ -1148,8 +1050,8 @@ class DSI:
                 raise ValueError("write() ERROR: Input 'collection' arg has to be a dictionary or pandas DataFrame")
 
         else:
-            try:        
-                self.t.artifact_handler(interaction_type='process')
+            try:
+                self.t.process()
             except Exception as e:
                 if e.args:
                     e.args = (f'write() ERROR: {str(e.args[0])}',) + e.args[1:]
@@ -1183,17 +1085,17 @@ class DSI:
 
             if class_name is None:
                 raise RuntimeError("write() Error: The custom Writer must be structured as a Class in the Python script.")
-            
+
             updated = {}
             for param in init_params:
                 if any(f in param.lower() for f in ["file", "folder", "path", "filename"]):
                     updated[param] = filename
                 if "table" in param.lower():
                     updated[param] = table_name
-            
+
             try:
-                self.t.add_external_python_module('plugin', class_name, writer_name)
-                self.t.load_module('plugin', class_name, 'writer', **updated, **kwargs)
+                self.t.add_external_python_module('writer', class_name, writer_name)
+                self.t.load_writer(class_name, **updated, **kwargs)
             except Exception as e:
                 if e.args:
                     e.args = (f'write() ERROR: {str(e.args[0])}',) + e.args[1:]
@@ -1210,18 +1112,11 @@ class DSI:
                     self.t.load_module('plugin', 'Parquet_Writer', 'writer', filename=filename, table_name = table_name, **kwargs)
                 else:
                     raise RuntimeError("Please check your spelling of the 'writer_name' argument as it does not exist in DSI\n"
-                                       "                             View eligible readers in the output of `list_writers()`")
+                                       "                             View eligible writers in the output of `list_writers()`")
             except Exception as e:
                 if e.args:
                     e.args = (f'write() ERROR: {str(e.args[0])}',) + e.args[1:]
                 raise
-        
-        try:
-            self.t.transload()
-        except Exception as e:
-            if e.args:
-                e.args = (f'write() ERROR: {str(e.args[0])}',) + e.args[1:]
-            raise
 
         self.t.active_metadata = OrderedDict()
         msg = f"Successfully wrote to the output file {filename}"
@@ -1387,6 +1282,9 @@ class DSI:
 
     def fetch(self, fname):
         pass
+
+
+
     def version(self, command: str, args: str = None):
         """
         Internal DSI Versioning.
