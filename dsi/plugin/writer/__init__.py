@@ -3,10 +3,11 @@ from dsi.plugin import Plugin
 
 class FileWriter(Plugin, ABC):
     """
-    FileWriters keep information about the file that they are ingesting, namely absolute path and hash.
+    Base class for DSI writers, which export data from DSI to an output file.
     """
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
+    @abstractmethod
+    def __init__(self, filename, **kwargs):
+        pass
 
     @abstractmethod
     def get_rows(self, collection) -> None:

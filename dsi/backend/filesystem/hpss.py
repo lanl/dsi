@@ -9,7 +9,7 @@ from collections import OrderedDict
 class HPSS(Filesystem):
     read_only = False
     
-    def __init__(self, hpss_files):
+    def __init__(self, hpss_files, **kwargs):
         """
         Initializes an HPSS backend
         

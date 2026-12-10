@@ -8,6 +8,7 @@ class Gufi(Filesystem):
     '''
     GUFI Datastore
     '''
+    read_only = True
     gufi_prefix = ""
     gufi_index = ""
     dsi_table_name = ""
@@ -18,7 +19,7 @@ class Gufi(Filesystem):
     isVerbose = False
 
     def __init__(self, gufi_prefix, gufi_index, dsi_table_name, dsi_columns, gufi_columns,
-                 collection_name, dsi_db, verbose=False):
+                 collection_name, dsi_db, verbose=False, **kwargs):
         '''
         `gufi_prefix`: the directory where GUFI is installed
 

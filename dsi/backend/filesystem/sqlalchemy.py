@@ -16,10 +16,10 @@ class SqlAlchemy(Filesystem):
     engine = None
     read_only = False
 
-    def __init__(self, filename, base):
+    def __init__(self, filename, base=None, **kwargs):
         self.filename = filename
         self.engine = create_engine(filename, echo=True)
-        base.metadata.create_all(self.engine)
+        # base.metadata.create_all(self.engine)
 
     def validate_connection(self):
         pass
