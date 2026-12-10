@@ -11,6 +11,7 @@ import math
 import ast
 from datetime import datetime
 import inspect
+from concurrent.futures import ThreadPoolExecutor
 
 import warnings
 
@@ -187,13 +188,19 @@ class DSI:
         print("Sqlite : Lightweight, file-based SQL backend. Default backend used by DSI API.")
         if importlib.util.find_spec("duckdb") is not None:
             print("DuckDB : In-process SQL backend optimized for fast analytics on large datasets.")
-        for name, description in WEBSERVER_BACKENDS.items():
+
+        def probe(name):
             try:
-                backend_class = self.t._get_class('backend', name)   # imports the module only now
-                reachable = self.t.valid_backend(backend_class(only_validate=True))
+                backend_class = self.t._get_class('backend', name)   # module imported here, not at DSI()
+                return self.t.valid_backend(backend_class(only_validate=True))
             except Exception:   # missing optional package, bad config, network error
-                reachable = False
-            if reachable:
+                return False
+
+        with ThreadPoolExecutor(max_workers=len(WEBSERVER_BACKENDS)) as pool:
+            reachable = dict(zip(WEBSERVER_BACKENDS, pool.map(probe, WEBSERVER_BACKENDS)))
+        
+        for name, description in WEBSERVER_BACKENDS.items():
+            if reachable[name]:
                 print(f"{name} : {description}")
         print()
 
@@ -461,19 +468,17 @@ class DSI:
         `return`: If the `statement` is incorrectly formatted, then nothing is returned or printed
         """
         if self.schema_read:
-            raise RuntimeError("ERROR: Cannot query() until all associated data is loaded after a complex schema")
+            raise RuntimeError("query() ERROR: Cannot query() until all associated data is loaded after a complex schema")
         if not self.t.valid_backend(self.main_backend_obj):
-            raise RuntimeError("ERROR: Cannot query() on an empty backend. Please ensure there is data in it.")
+            raise RuntimeError("query() ERROR: Cannot query() on an empty backend. Please ensure there is data in it.")
         if self.read_only_flag and update:
             backend_name = self.main_backend_obj.__class__.__name__
-            raise RuntimeError(f"{backend_name} is a read-only backend. Data cannot be updated.")
+            raise RuntimeError(f"query() ERROR: {backend_name} is a read-only backend. Data cannot be updated.")
 
-        output = None
         try:
             f = io.StringIO()
             with redirect_stdout(f):
                 query_data = self.t.query(query=statement, **kwargs)
-                # query_data = self.t.artifact_handler(interaction_type='query', query=statement, **kwargs)
             output = f.getvalue()
         except Exception as e:
             self.t._prefix_error(e, 'query() ERROR')
@@ -481,13 +486,11 @@ class DSI:
 
         # this is warning output check
         if output and "WARNING" in output:
-            warn_msg = output[output.find("WARNING"):]            
-            msg = "\n" + warn_msg.replace("database", "backend")
+            msg = "\n" + output[output.find("WARNING"):].replace("database", "backend")
             logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
 
-            if isinstance(query_data, pd.DataFrame) and query_data.empty:
+            if query_data is None or (isinstance(query_data, pd.DataFrame) and query_data.empty):
                 return query_data
-            return None
 
         # if user does SQL update/alter query, it returns None
         if query_data is None:
@@ -495,19 +498,10 @@ class DSI:
 
         # query_artifacts --> whether sql or dictionary input, both return a df
         if isinstance(query_data, pd.DataFrame):
-            # COMMENTING OUT BECAUSE IT IS APPLIED ABOVE
-            # if query_output.empty:
-            #     msg = output if output else "WARNING: input query returned no data. Please check again."
-            #     logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
-            #     return query_output
             if not collection:
                 print(f"Printing the result of the query: {statement}")
                 headers = query_data.columns.tolist()
-                rows = query_data.values.tolist()
-                clean_rows = [
-                    [None if isinstance(x, float) and math.isnan(x) else x for x in row]
-                    for row in rows
-                ]
+                clean_rows = query_data.astype(object).where(query_data.notna(), None).values.tolist()
                 self.t.table_print_helper(headers, clean_rows, len(clean_rows))
                 print()
             else:
@@ -515,13 +509,20 @@ class DSI:
                 logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
     
                 if update:
-                    query_data.insert(0, "dsi_table_name", query_data.attrs["table_name"])
+                    table_name = query_data.attrs.get("table_name")
+                    if table_name is None:
+                        raise RuntimeError("query() ERROR: This backend does not support update=True")
+                    query_data.insert(0, "dsi_table_name", table_name)
                     msg2 = "Note: Includes 'dsi_table_name' column for dsi.update(); DO NOT modify. Drop if not updating data."
                     logger.log(logging.INFO, msg2) if self.silence_messages else print(msg2)
                 return query_data
 
         # find_cell and find_relation both return a list of ValueObjects
         elif isinstance(query_data, list):
+            if not query_data:
+                msg = f"WARNING: The query '{statement}' returned no data."
+                logger.info(msg) if self.silence_messages else print(msg)
+                return None
             if query_data[0].type == "relation":
                 table_name = None
                 output_df = None
@@ -567,10 +568,10 @@ class DSI:
 
             # should realistically never run
             else:
-                raise ValueError("Query returns incorrect DSI type")
+                raise ValueError("query() ERROR: Query returns incorrect DSI type")
 
         else:
-            raise TypeError("DSI Backend returned a type that cannot be parsed", type(query_data))
+            raise TypeError(f"query() ERROR: Backend returned an unsupported type: {type(query_data)_}")
 
 
 
@@ -943,6 +944,8 @@ class DSI:
 
         correct_backend = True
         try:
+            if os.path.exists(filename):
+                os.remove(filename)
             fnull = open(os.devnull, 'w')
             with redirect_stdout(fnull):
                 if backend_name.lower() in ('sqlite', 'duckdb'):
