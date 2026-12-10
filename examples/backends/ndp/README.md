@@ -1,6 +1,6 @@
 # NDP Backend for DSI
 
-A read-only backend for accessing NDP catalogs via the CKAN API. Metadata is retrieved and exposed as DSI-compatible tables: datasets and resources.
+A read-only backend for accessing NDP catalogs via the CKAN API. Initialization only opens and validates a connection. Metadata is retrieved via a tiered `dsi.query()` call: an initial search returns the `datasets` table, and a drill-down query call (`dataset_id=...`) into one dataset returns a dedicated per-dataset resources table.
 
 The National Data Platform (NDP) is a comprehensive data catalog providing open access to datasets from government agencies, research institutions, and other organizations. NDP uses CKAN (Comprehensive Knowledge Archive Network) software to organize and publish diverse datasets with rich metadata. This backend retrieves metadata through the CKAN API, normalizes the returned information, and exposes it as DSI-compatible tables.
 
@@ -35,10 +35,11 @@ Query parameters are automatically formatted and validated by the backend.
 ```python
 from dsi.dsi import DSI
 
-dsi = DSI(
-    backend_name="NDP",
-    params={"keywords": "climate", "limit": 10}
-)
+# Only opens/validates a connection - no data loaded yet
+dsi = DSI(backend_name="NDP")
+
+# Initial search - populates/merges into the 'datasets' table
+dsi.query(keywords="climate", limit=10)
 ```
 
 ### List Available Tables
@@ -64,17 +65,14 @@ dsi.close()
 
 ## Supported Search Parameters
 
-The backend supports flexible querying through a unified `params` interface.
+The backend supports flexible querying through `dsi.query(**kwargs)`. See `dsi.schema()` for the full reference.
 
 ### Keyword Search
 
 Search across dataset titles, descriptions, and tags:
 
 ```python
-dsi = DSI(
-    backend_name="NDP",
-    params={"keywords": "water quality", "limit": 20}
-)
+dsi.query(keywords="water quality", limit=20)
 ```
 
 ### Organization Search
@@ -82,10 +80,7 @@ dsi = DSI(
 Filter datasets by publishing organization:
 
 ```python
-dsi = DSI(
-    backend_name="NDP",
-    params={"organization": "BurnPro3D", "limit": 15}
-)
+dsi.query(organization="BurnPro3D", limit=15)
 ```
 
 > **Note:** Organization names with spaces are automatically handled. Use the exact organization name as it appears in NDP.
@@ -95,10 +90,7 @@ dsi = DSI(
 Filter datasets by creator/author name:
 
 ```python
-dsi = DSI(
-    backend_name="NDP",
-    params={"creator": "Ritambhara Dubey", "limit": 5}
-)
+dsi.query(creator="Ritambhara Dubey", limit=5)
 ```
 
 ### Tag Search
@@ -106,10 +98,7 @@ dsi = DSI(
 Filter datasets by one or more tags (uses AND logic - datasets must have ALL specified tags):
 
 ```python
-dsi = DSI(
-    backend_name="NDP",
-    params={"tags": ["USFS", "lidar"], "limit": 10}
-)
+dsi.query(tags=["USFS", "lidar"], limit=10)
 ```
 
 ### Groups Search
@@ -117,10 +106,7 @@ dsi = DSI(
 Filter datasets by collection/group names:
 
 ```python
-dsi = DSI(
-    backend_name="NDP",
-    params={"group": "data_hub_cc_wstc", "limit": 10}
-)
+dsi.query(group="data_hub_cc_wstc", limit=10)
 ```
 
 
@@ -129,10 +115,7 @@ dsi = DSI(
 Filter datasets by resource file formats:
 
 ```python
-dsi = DSI(
-    backend_name="NDP",
-    params={"formats": ["CSV", "GeoJSON"], "limit": 10}
-)
+dsi.query(formats=["CSV", "GeoJSON"], limit=10)
 ```
 
 Common formats include: `CSV`, `JSON`, `GeoJSON`, `XML`, `PDF`, `ZIP`, `SHP` (shapefile)
@@ -142,44 +125,37 @@ Common formats include: `CSV`, `JSON`, `GeoJSON`, `XML`, `PDF`, `ZIP`, `SHP` (sh
 Filter datasets by license type:
 
 ```python
-dsi = DSI(
-    backend_name="NDP",
-    params={"license": "CC0-1.0", "limit": 10}
-)
+dsi.query(license="CC0-1.0", limit=10)
 ```
 
 ### Combined Parameters
 
-Combine multiple search criteria (uses AND logic - datasets must match ALL specified criteria):
+Combine multiple search criteria in one call (uses AND logic - datasets must match ALL specified criteria):
 
 ```python
-dsi = DSI(
-    backend_name="NDP",
-    params={
-        "keywords": "climate",
-        "organization": "California Landscape Metrics",
-        "tags": ["climate refugia"],
-        "formats": ["GeoTiff"],
-        "limit": 25
-    }
+dsi.query(
+    keywords="climate",
+    organization="California Landscape Metrics",
+    tags=["climate refugia"],
+    formats=["GeoTiff"],
+    limit=25
 )
 ```
 
 ### Multiple Independent Queries
 
-Run multiple queries and combine results (uses OR logic - returns datasets matching ANY query, deduplicates by dataset ID):
+Run multiple queries in one call and combine results (uses OR logic - returns datasets matching ANY query, deduplicates by dataset ID). Use the `queries` keyword:
 
 ```python
-dsi = DSI(
-    backend_name="NDP",
-    params=[
+dsi.query(
+    queries=[
         # Query 1: Basic keyword search with format filters
         {
             "keywords": "wildfire california",
             "formats": ["WMS", "WFS", "HTML"],
             "limit": 8
         },
-        
+
         # Query 2: Multiple filters (organization + tags)
         {
             "keywords": "meadows",
@@ -187,10 +163,10 @@ dsi = DSI(
             "tags": ["sierra nevada"],
             "limit": 2
         },
-        
+
         # Query 3: Author and organization filters
         {
-            "keywords": "Salton Sea",  # Fixed: was "keyword" (singular)
+            "keywords": "Salton Sea",
             "creator": "Binayak Parida",
             "organization": "UCR Earth and Planetary Sciences",
             "limit": 2
@@ -199,29 +175,42 @@ dsi = DSI(
 )
 ```
 
+### Drilling Into One Dataset's Resources
+
+Once you've found a dataset of interest from a `datasets` row, pass its `id` as `dataset_id` to retrieve its resources into a dedicated table:
+
+```python
+dsi.query(dataset_id="eef10919-9caf-4a78-9e08-10403ca50d82")
+```
+
+Each call to `dsi.query()` merges into the existing tables, so you can keep calling it with more specific parameters while exploring with `list()`/`summary()`/`display()` in between.
+
 ---
 
 ## Supported Parameters
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `keywords` | str | Full-text search across titles, descriptions, tags |
-| `organization` | str | Filter by publishing organization name |
-| `creator` | str | Filter by dataset creator/author name |
-| `tags` | list[str] | Filter by one or more tags (AND logic) |
-| `group` | str | Filter by collection/group names |
-| `formats` | list[str] | Filter by resource file formats (OR logic) |
-| `license` | str | Filter by license name |
-| `limit` | int | Maximum number of datasets to retrieve per query (default: 100) |
+| Parameter | Type | Tier | Description |
+|-----------|------|------|-------------|
+| `keywords` | str | 1 | Full-text search across titles, descriptions, tags |
+| `organization` | str | 1 | Filter by publishing organization name |
+| `creator` | str | 1 | Filter by dataset creator/author name |
+| `tags` | list[str] | 1 | Filter by one or more tags (AND logic) |
+| `group` | str | 1 | Filter by collection/group names |
+| `formats` | list[str] | 1 | Filter by resource file formats (OR logic) |
+| `license` | str | 1 | Filter by license name |
+| `limit` | int | 1 | Maximum number of datasets to retrieve per query (default: 100) |
+| `id` | str | 1 | Direct dataset ID/name lookup (skips search) |
+| `queries` | list[dict] | 1 | Multiple independent queries, OR-combined, deduplicated by dataset id |
+| `dataset_id` | str | 2 | Drill into one dataset's resources (returns a dedicated resources table) |
 
 ---
 
 ## Tables
 
-The backend returns two DSI tables:
+The backend builds up to two kinds of DSI table, populated incrementally by `query`:
 
-1. **datasets** - Dataset metadata (one row per dataset)
-2. **resources** - Resource files (combined from all datasets)
+1. **datasets** - Dataset metadata (one row per dataset). Populated/merged by every search call.
+2. **`<dataset_name>_resources`** - Resource files for exactly one dataset. Created by a `dataset_id=...` drill-down call; one such table exists per dataset you've drilled into.
 
 ---
 
@@ -257,9 +246,9 @@ print(datasets_df[["title", "organization", "num_resources"]])
 
 ---
 
-### resources Table:
+### `<dataset_name>_resources` Table:
 
-The `resources` table contains downloadable file-based or file-specific metadata associated with each dataset. Each row corresponds to a single downloadable resource. The backend does not download files automatically during metadata retrieval; it follows a search-then-retrieval workflow.
+Created by `dsi.query(dataset_id=...)`. Contains downloadable file-based or file-specific metadata for that one dataset. Each row corresponds to a single downloadable resource. The backend does not download files automatically during metadata retrieval, it follows a search-then-drill-down workflow.
 
 Table fields are a subset of the following properties:
 
@@ -278,7 +267,8 @@ Table fields are a subset of the following properties:
 **Example:**
 
 ```python
-resources_df = dsi.get_table("resources", collection=True)
+dsi.query(dataset_id="eef10919-9caf-4a78-9e08-10403ca50d82")
+resources_df = dsi.get_table("eef10919-9caf-4a78-9e08-10403ca50d82_resources", collection=True)
 print(resources_df[["resource_name", "format", "url", "dataset_title"]])
 ```
 
@@ -289,12 +279,12 @@ datasets.id
     |
     |
     V
-resources.dataset_id
+<dataset_name>_resources.dataset_id
 ```
 
-The `id` field in the `datasets` table matches the `dataset_id` field in the `resources` table.
+The `id` field in the `datasets` table matches the `dataset_id` field in each `<dataset_name>_resources` table.
 
-This creates a one-to-many relationship: each dataset can have multiple resources (different formats, APIs, files, etc.), but each resource belongs to exactly one dataset.
+This creates a one-to-many relationship: each dataset can have multiple resources (different formats, APIs, files, etc.), but each resource belongs to exactly one dataset, and each dataset's resources live in their own dedicated table, created on demand by a drill-down query.
 
 **Example:**
 
@@ -304,18 +294,21 @@ datasets
 Biomass Power Plants
 California Electric Power Plants
 
-resources
+biomass-power-plants_resources
 ---------
-Biomass Power Plants -> [WMS] Biomass Power Plants
-Biomass Power Plants -> [WFS] Biomass Power Plants
-Biomass Power Plants -> [DATA] Biomass Power Plants
-Biomass Power Plants -> California Landscape Metrics Website
-California Electric Power Plants -> ArcGIS Hub Dataset
-California Electric Power Plants -> Esri Rest API
-California Electric Power Plants -> GeoJSON
-California Electric Power Plants -> CSV
-California Electric Power Plants -> KML
-California Electric Power Plants -> Shapefile
+[WMS] Biomass Power Plants
+[WFS] Biomass Power Plants
+[DATA] Biomass Power Plants
+California Landscape Metrics Website
+
+california-electric-power-plants_resources
+---------
+ArcGIS Hub Dataset
+Esri Rest API
+GeoJSON
+CSV
+KML
+Shapefile
 ```
 
 ---
@@ -371,9 +364,9 @@ Table: datasets
   - num of columns: 14
   - num of rows: 10
 
-Table: resources
+Table: biomass-power-plants_resources
   - num of columns: 9
-  - num of rows: 42
+  - num of rows: 4
 ```
 
 ### View Backend Summary
@@ -388,39 +381,40 @@ dsi.summary()  # Shows SQL-style types: INTEGER, TEXT, OBJECT
 - Min/max values for numeric columns
 - Statistical summaries
 
-### View Table Schema
+### View the Query Schema
+
+Unlike SQL backends, `dsi.schema()` describes the `query` parameters and return shapes - it's available immediately, even before any query has been run:
 
 ```python
-print(dsi.schema("datasets"))  # Shows SQL CREATE TABLE format
+print(dsi.schema())
 ```
 
 **Output:**
-```sql
-CREATE TABLE datasets (
-    id TEXT,
-    name TEXT,
-    title TEXT,
-    notes TEXT,
-    organization TEXT,
-    creator TEXT,
+```text
+NDP backend (CKAN-based) - query() reference
+--------------------------------------------------------
+Search (any kwargs other than 'dataset_id'):
+    keywords     : str            - full-text search
     ...
-)
+Drill-down into one dataset's resources:
+    dataset_id   : str  - CKAN dataset id or name (e.g. one found in a 'datasets' row)
+    ...
 ```
 
 ### Retrieve a Table
 
 ```python
 datasets_df = dsi.get_table("datasets", collection=True)
-resources_df = dsi.get_table("resources", collection=True)
+
+# after dsi.query(dataset_id="eef10919-9caf-4a78-9e08-10403ca50d82")
+resources_df = dsi.get_table("eef10919-9caf-4a78-9e08-10403ca50d82_resources", collection=True)
 ```
 
 ### Search Loaded Metadata
 
 ```python
-# dsi = DSI(
-#     backend_name="NDP",
-#     params={"keywords": "wildfire", "limit": 25}
-# )
+# dsi = DSI(backend_name="NDP")
+# dsi.query(keywords="wildfire", limit=25)
 
 # Prints ALL cells from rows containing "CSV"
 dsi.search("CSV")
@@ -434,10 +428,8 @@ dsi.search("CSV")
 ### Filter Data
 
 ```python
-# dsi = DSI(
-#     backend_name="NDP",
-#     params={"keywords": "environmental", "limit": 25}
-# )
+# dsi = DSI(backend_name="NDP")
+# dsi.query(keywords="environmental", limit=25)
 
 # Find datasets with more than 3 resources
 results = dsi.find("num_resources > 3")
@@ -449,7 +441,9 @@ Supports operators: `>`, `<`, `>=`, `<=`, `==`, `!=`, `~~` (contains)
 
 ```python
 dsi.display("datasets", num_rows=5)
-dsi.display("resources", num_rows=10)
+
+# after dsi.query(dataset_id="eef10919-9caf-4a78-9e08-10403ca50d82")
+dsi.display("eef10919-9caf-4a78-9e08-10403ca50d82_resources", num_rows=10)
 ```
 
 **Note:** `display()` shows ALL columns by default. Use `display_cols` parameter to limit columns:
@@ -465,10 +459,8 @@ Convert read-only NDP data to a local database:
 
 ```python
 # Query from NDP
-dsi = DSI(
-    backend_name="NDP",
-    params={"keywords": "climate", "limit": 10}
-)
+dsi = DSI(backend_name="NDP")
+dsi.query(keywords="climate", limit=10)
 
 # Process NDP data to local SQLite database
 dsi.process(
@@ -521,13 +513,13 @@ Initialize the NDP backend with a simple keyword search and view available table
 
 ### 2. inspect_by_id.py
 
-Load a specific dataset using its ID and inspect it using `list()`, `summary()`, and `display()`.
+An initial direct dataset lookup by ID, then a drill-down into that dataset's resources, inspecting both with `list()`, `summary()`, and `display()`.
 
-- Direct dataset lookup using `id` parameter
-- Access specific dataset without searching
+- Direct dataset lookup using the `id` parameter
+- Drill into that dataset's resources using `dataset_id`
 - Use `summary()` with specific table names
 - Use `display()` with custom column selection
-- View dataset details and associated resources
+- View dataset details and its dedicated resources table
 
 ---
 
@@ -539,7 +531,7 @@ Preview table data with different column configurations using `display()`.
 - Use `display_cols` parameter to select specific columns
 - Create minimal, standard, and extended views
 - Control output formatting for specific needs
-- View both datasets and resources tables
+- View both the `datasets` table and a drilled-into `<dataset_name>_resources` table
 
 ---
 
@@ -596,18 +588,20 @@ Export NDP data to CSV and convert to local database for offline analysis.
 
 ## Working with Resources
 
-Resource tables contain downloadable file metadata. The backend does not automatically download files during metadata retrieval.
+Resource tables contain downloadable file metadata and are only created once you drill into a
+specific dataset with `dsi.query(dataset_id=...)`. The backend does not automatically download
+files during metadata retrieval.
 
 ### Access Resource URLs
 
 ```python
-# dsi = DSI(
-#     backend_name="NDP",
-#     params={"keywords": "soil", "limit": 2}
-# )
+# dsi = DSI(backend_name="NDP")
+# datasets = dsi.query(keywords="soil", limit=2, collection=True)
+# dsi.query(dataset_id=datasets.iloc[0]["id"])
 
-# Get resources table
-resources_df = dsi.get_table("resources", collection=True)
+# Get the resources table created by the drill-down above
+resource_table = next(name for name in dsi.list(collection=True) if name != "datasets")
+resources_df = dsi.get_table(resource_table, collection=True)
 
 # Get CSV resources
 csv_resources = resources_df[resources_df['format'] == 'CSV']
@@ -624,12 +618,12 @@ for idx, row in csv_resources.iterrows():
 ```python
 import requests
 
-# dsi = DSI(
-#     backend_name="NDP",
-#     params={"keywords": "vegetation", "formats": ["CSV"], "limit": 2}
-# )
+# dsi = DSI(backend_name="NDP")
+# datasets = dsi.query(keywords="vegetation", formats=["CSV"], limit=2, collection=True)
+# dsi.query(dataset_id=datasets.iloc[0]["id"])
 
-resources_df = dsi.get_table("resources", collection=True)
+resource_table = next(name for name in dsi.list(collection=True) if name != "datasets")
+resources_df = dsi.get_table(resource_table, collection=True)
 
 for idx, row in resources_df.iterrows():
     if row['format'] == 'CSV':
@@ -642,12 +636,12 @@ for idx, row in resources_df.iterrows():
 ### Filter Resources by Format
 
 ```python
-# dsi = DSI(
-#     backend_name="NDP",
-#     params={"keywords": "plant", "limit": 50}
-# )
+# dsi = DSI(backend_name="NDP")
+# datasets = dsi.query(keywords="plant", limit=50, collection=True)
+# dsi.query(dataset_id=datasets.iloc[0]["id"])
 
-resources_df = dsi.get_table("resources", collection=True)
+resource_table = next(name for name in dsi.list(collection=True) if name != "datasets")
+resources_df = dsi.get_table(resource_table, collection=True)
 
 # Get all TXT resources
 txt_resources = resources_df[resources_df['format'].str.upper() == 'TXT']
@@ -659,13 +653,14 @@ print(f"Found {len(txt_resources)} PDF resources")
 ## Notes
 
 - The backend is **metadata-first** and **read-only**
-- Two tables: `datasets` (metadata) and `resources` (files)
-- Multiple resource rows may exist for a single dataset
+- Initialization only opens/validates a connection; `dsi.query()` is the tiered search entry point - see `dsi.schema()` for its parameters
+- Tables: `datasets` metadata and one `<dataset_name>_resources` table per drill-down
+- Multiple resource rows may exist for a single dataset's resources table
 - Resource rows contain metadata and download URLs (files are not downloaded automatically)
 - Full API responses are preserved in `raw_dataset` and `raw_resource` fields
 - Organization and group names are automatically slugified (lowercase + hyphens) for CKAN queries
-- Multi-query support deduplicates results by dataset ID
-- Empty result sets return empty DataFrames (no errors)
+- Each `query` call merges into existing tables rather than replacing them; use `queries=[...]` for OR-combined multi-query search within one call
+- Empty result sets return empty tables (no errors)
 
 ---
 
@@ -692,13 +687,15 @@ Try:
 
 ### Validate Resource URLs
 
-Check if resource URLs are accessible:
+Check if resource URLs are accessible. This validates every `<dataset_name>_resources` table
+currently in the cache (i.e. every dataset you've drilled into so far):
 
 ```python
 dsi.validate_urls()
 
-# Access url_valid column
-resources_df = dsi.get_table("resources", collection=True)
+# Access url_valid column on a drilled-into resources table
+resource_table = next(name for name in dsi.list(collection=True) if name != "datasets")
+resources_df = dsi.get_table(resource_table, collection=True)
 valid_resources = resources_df[resources_df['url_valid'] == True]
 ```
 

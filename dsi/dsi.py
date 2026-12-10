@@ -146,29 +146,34 @@ class DSI:
 
                 if backend_name.lower() == "ndp":
                     backend_name = "NDP"
-                    query_params = kwargs.pop('params', None)
-                    
-                    # Validate params is a dict or list of dicts
-                    if isinstance(query_params, dict): # Single query
-                        pass
-                    elif isinstance(query_params, list): # Multiple queries - validate each is a dict
-                        if not all(isinstance(p, dict) for p in query_params):
-                            raise TypeError(
-                                "'params' list must contain only dictionaries.\n"
-                                "Example: params=[{'keywords': 'temperature'}, {'organization': 'NASA'}]"
-                            )
-                    else:
+                    if "params" in kwargs:
                         raise TypeError(
-                            "'params' must be a dictionary or a list of dictionaries.\n"
-                            "Single query example: params={'keywords': 'temperature', 'limit': 5}\n"
-                            "Multiple queries example: params=[{'keywords': 'temp'}, {'organization': 'NASA'}]"
+                            "'params' is no longer accepted when constructing the NDP backend.\n"
+                            "NDP() now only opens/validates a connection. Use dsi.query(**params) "
+                            "(or NDP.query_artifacts(**params) directly) to search for data instead.\n"
+                            "See dsi.schema() for the supported query parameters."
                         )
+                    query_params = None
                 elif backend_name.lower() == "osti":
                     backend_name = "OSTI"
-                    query_params = kwargs.pop("params", {})
+                    if "params" in kwargs:
+                        raise TypeError(
+                            "'params' is no longer accepted when constructing the OSTI backend.\n"
+                            "OSTI() now only opens/validates a connection. Use dsi.query(**params) "
+                            "(or OSTI.query_artifacts(**params) directly) to search for data instead.\n"
+                            "See dsi.schema() for the supported query parameters."
+                        )
+                    query_params = None
                 elif backend_name.lower() == "oceans11":
                     backend_name = "Oceans11"
-                    query_params = kwargs.pop("params", {})
+                    if "params" in kwargs:
+                        raise TypeError(
+                            "'params' is no longer accepted when constructing the Oceans11 backend.\n"
+                            "Oceans11() now only opens/validates a connection. Use dsi.query(**params) "
+                            "(or Oceans11.query_artifacts(**params) directly) to search for data instead.\n"
+                            "See dsi.schema() for the supported query parameters."
+                        )
+                    query_params = None
                 elif backend_name.lower() == "rcsbpdb":
                     backend_name = "RCSBPDB"
                     query_params = kwargs.pop("params", {})
@@ -182,8 +187,12 @@ class DSI:
                     raise NotImplementedError("The currently supported read-only backends are NDP, OSTI, RCSBPDB, Zenodo, Denodo and Oceans11")
                 
                 try:
-                    # Pass query params as 'params' argument
-                    self.t.load_module('backend', backend_name, 'back-read', params=query_params, **kwargs)
+                    if backend_name in ("NDP", "OSTI", "Oceans11"):
+                        # These backends only open/validate a connection; search params go through dsi.query() instead
+                        self.t.load_module('backend', backend_name, 'back-read', **kwargs)
+                    else:
+                        # Pass query params as 'params' argument
+                        self.t.load_module('backend', backend_name, 'back-read', params=query_params, **kwargs)
                 except Exception as e:
                     if e.args:
                         e.args = (f"backend ERROR: {str(e.args[0])}",) + e.args[1:]
@@ -545,28 +554,38 @@ class DSI:
 
 
 
-    def query(self, statement, collection = False, update = False, **kwargs):
+    def query(self, statement = None, collection = False, update = False, **kwargs):
         """
-        Executes a SQL query on the active backend.
+        Executes a SQL query on the active backend, or searches a read-only webserver backend.
 
-        `statement` : str
+        `statement` : str, optional
             A SQL query to execute. Only `SELECT` and `PRAGMA` statements are allowed.
+
+            Required for SQL-based backends (Sqlite, DuckDB). Not used for read-only webserver
+            backends (e.g. NDP) - for those, pass search parameters as `**kwargs` instead
+            (see `dsi.schema()` for the parameters a given webserver backend accepts).
 
         `collection` : bool, optional, default False.
             If True, returns the result as a pandas DataFrame or python dictionary.
-            
+
             If False (default), prints the result.
 
         `update` : bool, optional, default False.
-            If True, includes a 'dsi_table_name' column required for ``dsi.update()``. 
+            If True, includes a 'dsi_table_name' column required for ``dsi.update()``.
 
             If False (default), return object does not include this column.
+
+        `**kwargs` : dict, optional
+            For read-only webserver backends, the search parameters to pass to that backend's
+            `query_artifacts()` (e.g. `dsi.query(keywords="climate")`).
 
         `return`: If the `statement` is incorrectly formatted, then nothing is returned or printed
         """
         if self.schema_read:
             raise RuntimeError("ERROR: Cannot query() until all associated data is loaded after a complex schema")
-        if not self.t.valid_backend(self.main_backend_obj):
+        if not self.read_only_flag and statement is None:
+            raise ValueError("ERROR: `statement` is required to query() a SQL-based backend.")
+        if not self.t.valid_backend(self.main_backend_obj, interaction_type='query'):
             raise RuntimeError("ERROR: Cannot query() on an empty backend. Please ensure there is data in it.")
         if self.read_only_flag and update:
             backend_name = self.main_backend_obj.__class__.__name__
@@ -622,6 +641,61 @@ class DSI:
                     msg2 = "Note: Includes 'dsi_table_name' column for dsi.update(); DO NOT modify. Drop if not updating data."
                     logger.log(logging.INFO, msg2) if self.silence_messages else print(msg2)
                 return query_data
+
+        # read-only webserver backends: query_artifacts() returns either a single table
+        # as a flat OrderedDict (column -> list), or - for backends whose Tier 2 can span
+        # multiple differently-shaped tables (e.g. Oceans11) - a nested OrderedDict keyed
+        # by table name -> table data.
+        elif isinstance(query_data, OrderedDict):
+            query_desc = statement if statement is not None else kwargs
+            is_nested = len(query_data) > 0 and all(
+                isinstance(value, (dict, OrderedDict)) for value in query_data.values()
+            )
+
+            if is_nested:
+                if not collection:
+                    print(f"Printing the result of the query: {query_desc}")
+                    for table_name, table_data in query_data.items():
+                        sub_df = pd.DataFrame(table_data)
+                        print(f"\nTable: {table_name}")
+                        if sub_df.empty:
+                            print("No matching data found.")
+                        else:
+                            headers = sub_df.columns.tolist()
+                            rows = sub_df.values.tolist()
+                            clean_rows = [
+                                [None if isinstance(x, float) and math.isnan(x) else x for x in row]
+                                for row in rows
+                            ]
+                            self.t.table_print_helper(headers, clean_rows, len(clean_rows))
+                    print()
+                    return
+                else:
+                    msg = f"Storing the result of the query: {query_desc} as a collection"
+                    logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
+                    return {
+                        table_name: pd.DataFrame(table_data)
+                        for table_name, table_data in query_data.items()
+                    }
+
+            df = pd.DataFrame(query_data)
+            if not collection:
+                print(f"Printing the result of the query: {query_desc}")
+                if df.empty:
+                    print("No matching data found.")
+                else:
+                    headers = df.columns.tolist()
+                    rows = df.values.tolist()
+                    clean_rows = [
+                        [None if isinstance(x, float) and math.isnan(x) else x for x in row]
+                        for row in rows
+                    ]
+                    self.t.table_print_helper(headers, clean_rows, len(clean_rows))
+                print()
+            else:
+                msg = f"Storing the result of the query: {query_desc} as a collection"
+                logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
+                return df
 
         # find_cell and find_relation both return a list of ValueObjects
         elif isinstance(query_data, list):

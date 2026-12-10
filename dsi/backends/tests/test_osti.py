@@ -26,14 +26,13 @@ pytestmark = pytest.mark.filterwarnings("ignore::urllib3.exceptions.InsecureRequ
 def backend():
     """Create one shared OSTI backend, skipping if unavailable."""
     try:
-        instance = OSTI(
-            params={
-                "q": "wildfire",
-                "author": "Linn",
-                "title": "wildfire",
-                "rows": 6,
-                "page": 1,
-            }
+        instance = OSTI()
+        instance.query_artifacts(
+            q="wildfire",
+            author="Linn",
+            title="wildfire",
+            rows=6,
+            page=1,
         )
     except ConnectionError as e:
         pytest.skip(f"OSTI is unavailable: {e}")
@@ -57,6 +56,16 @@ def test_osti_initialization(backend):
     assert backend._loaded is True
     assert len(backend._cache) > 0
     assert "records" in backend._cache
+
+
+def test_osti_init_is_connection_only():
+    """Test that OSTI() only validates a connection; no data is loaded yet."""
+    instance = OSTI()
+
+    assert instance._loaded is False
+    assert len(instance._cache) == 0
+
+    instance.close()
 
 
 def test_osti_validate_connection(backend):
@@ -112,11 +121,22 @@ def test_osti_combined_query_result(backend):
     ).all()
 
 
-def test_osti_bad_params_type():
-    """Test invalid params without making another live validation request."""
+def test_osti_query_artifacts_requires_kwargs():
+    """Test that query_artifacts() raises ValueError when called with no arguments."""
     with patch.object(OSTI, "validate_connection", return_value=True):
-        with pytest.raises(RuntimeError):
-            OSTI(params="not-a-dict-or-list")
+        instance = OSTI()
+
+    with pytest.raises(ValueError):
+        instance.query_artifacts()
+
+
+def test_osti_query_artifacts_bad_queries_type():
+    """Test that query_artifacts(queries=...) rejects a non-list-of-dicts value."""
+    with patch.object(OSTI, "validate_connection", return_value=True):
+        instance = OSTI()
+
+    with pytest.raises(TypeError):
+        instance.query_artifacts(queries="not-a-list-of-dicts")
 
 
 # =============================================================================
@@ -124,10 +144,24 @@ def test_osti_bad_params_type():
 # =============================================================================
 
 
-def test_osti_query_artifacts(backend):
-    """OSTI is a non-SQL backend, so query_artifacts is not supported."""
-    with pytest.raises(NotImplementedError):
-        backend.query_artifacts("title.notnull()")
+def test_osti_query_artifacts_merges_into_cache():
+    """Test that repeated query_artifacts() calls merge into the same 'records' table."""
+    instance = OSTI()
+
+    first = instance.query_artifacts(title="wildfire", rows=3)
+    first_count = len(instance._cache["records"]["osti_id"])
+    assert first_count == len(first["osti_id"])
+
+    second = instance.query_artifacts(q="climate modeling", rows=3)
+    merged_count = len(instance._cache["records"]["osti_id"])
+
+    assert merged_count >= first_count
+    assert merged_count >= len(second["osti_id"])
+
+    merged_ids = instance._cache["records"]["osti_id"]
+    assert len(merged_ids) == len(set(merged_ids))
+
+    instance.close()
 
 
 def test_osti_get_table(backend):
@@ -148,15 +182,27 @@ def test_osti_get_table_invalid_name(backend):
 
 
 def test_osti_get_schema(backend):
-    """Test that get_schema returns informative schema."""
+    """Test that get_schema returns a descriptive string of the query_artifacts() contract."""
     schema = backend.get_schema()
 
     assert isinstance(schema, str)
-    assert "CREATE TABLE records" in schema
+    assert "query_artifacts" in schema
     assert "osti_id" in schema
     assert "title" in schema
     assert "doi" in schema
     assert "has_fulltext" in schema
+    assert "records" in schema
+
+
+def test_osti_schema_available_before_query():
+    """Test get_schema() works even before any data has been queried."""
+    with patch.object(OSTI, "validate_connection", return_value=True):
+        instance = OSTI()
+
+    schema = instance.get_schema()
+
+    assert isinstance(schema, str)
+    assert "query_artifacts" in schema
 
 
 # =============================================================================

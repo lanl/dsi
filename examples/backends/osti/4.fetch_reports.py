@@ -6,10 +6,11 @@ report_numbers = [
     "LA-UR-25-29620"
 ]
 
-# Build batched params
-params = [{"identifier": rn, "rows": 10} for rn in report_numbers]
+# Build batched queries
+queries = [{"identifier": rn, "rows": 10} for rn in report_numbers]
 
-dsi = DSI(backend_name="OSTI", params=params)
+dsi = DSI(backend_name="OSTI")
+dsi.query(queries=queries)
 
 df = dsi.get_table("records", collection=True)
 

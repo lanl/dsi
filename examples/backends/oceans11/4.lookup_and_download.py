@@ -13,7 +13,7 @@ from dsi.utils.federated.federate_datasets import pull_data
 
 path = "./recordID/"
 
-### Download the firetec T1 details and T2 db from Oceans11 ###
+### Download the firetec details and its own database from Oceans11 ###
 
 # If the directory exists, delete it and all its contents
 if os.path.exists(path):
@@ -22,15 +22,22 @@ if os.path.exists(path):
 # Create the directory (fresh)
 os.makedirs(path)
 
-# Query OSTI records using osti_id through GET /records?osti_id=...
-dsi_db = DSI(backend_name="Oceans11", params={"report_number": "LA-UR-21-30892","rows": 5}, workspace=path)
+# Initialization only opens/validates a connection - no data is loaded yet
+dsi_db = DSI(backend_name="Oceans11", workspace=path)
+
+# Search by report number
+matches = dsi_db.query(report_number="LA-UR-21-30892", rows=5, collection=True)
+osti_id = matches["osti_id"].iloc[0]
+
+# Drill into this record's own database - this is what populates t2db_path
+dsi_db.query(dataset_id=osti_id)
 
 # save the results as a db
 dsi_db.process("sqlite", path + "firetec_search.db")
 
 dsi_db.close()
 
-### Now navigate through the data to identify the T2 database. ###
+### Now navigate through the data to identify the drilled-into database. ###
 
 dsi_db = DSI(path+"firetec_search.db")
 df = dsi_db.query("SELECT t2db_path FROM records", collection=True)
@@ -39,7 +46,7 @@ dsi_db.close()
 
 ### Now find the files to download. Here we show an SQL query that downloads all files at timestep 2000 ###
 dsi_db = DSI(t2_db_path)
-df = dsi_db.query("SELECT url FROM files WHERE timestep = 2000", collection=True) 
+df = dsi_db.query("SELECT url FROM files WHERE timestep = 2000", collection=True)
 dsi_db.close()
 
 ### Download the files ###

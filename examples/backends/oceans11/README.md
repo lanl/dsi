@@ -1,13 +1,11 @@
 # Oceans11 Backend for DSI
 
-The Oceans11 backend is a read-only DSI backend for accessing datasets available through the LANL Oceans11 data catalog.
+The Oceans11 backend is a read-only DSI backend for accessing datasets available through the LANL Oceans11 data catalog, queried via `dsi.query()`:
 
-Oceans11 uses a two-tier data model:
+* An initial search returns catalog-level dataset metadata in the `records` table and associated file metadata in the `filesystem` table.
+* A drill-down call (`dataset_id=...`) into one matched record downloads that record's own dataset-specific SQLite database. Its tables are loaded on demand and exposed through DSI using prefixed table names.
 
-* **Tier 1** contains catalog-level dataset metadata in the `records` table and associated file metadata in the `filesystem` table.
-* **Tier 2** contains dataset-specific SQLite databases referenced by Tier 1 records. When a Tier 2 database is selected, its tables are downloaded and exposed through DSI using prefixed table names.
-
-The backend downloads the Oceans11 catalog locally, searches the catalog using the supplied parameters, and loads matching Tier 1 and Tier 2 data into memory.
+Initialization only opens and validates a connection (downloading the catalog locally) - no search happens until you call `dsi.query()`.
 
 > **Note:** The Oceans11 backend is read-only. Data retrieved from Oceans11 can be processed into another writable DSI backend, such as SQLite.
 
@@ -20,14 +18,14 @@ The backend downloads the Oceans11 catalog locally, searches the catalog using t
 ```python
 from dsi.dsi import DSI
 
-dsi = DSI(
-    backend_name="Oceans11",
-    params={"q": "heat", "rows": 5},
-    workspace="./oceans11_data/",
-)
+# Only opens/validates a connection (downloads the catalog) - no data loaded yet
+dsi = DSI(backend_name="Oceans11", workspace="./oceans11_data/")
+
+# Search - populates/merges into 'records' and 'filesystem'
+dsi.query(q="heat", rows=5)
 ```
 
-The `workspace` directory is used for downloaded Oceans11 catalog and Tier 2 database files.
+The `workspace` directory is used for downloaded Oceans11 catalog and drill-down database files - it's a constructor kwarg, not a `dsi.query()` parameter.
 
 ### List Available Tables
 
@@ -35,7 +33,7 @@ The `workspace` directory is used for downloaded Oceans11 catalog and Tier 2 dat
 dsi.list()
 ```
 
-### Access the Tier 1 Records
+### Access the Records
 
 ```python
 records = dsi.get_table("records", collection=True)
@@ -58,79 +56,73 @@ dsi.close()
 
 ## Supported Search Parameters
 
-Oceans11 searches are supplied through the `params` argument when creating the backend.
+Oceans11 searches are supplied through `dsi.query(**kwargs)`. See `dsi.schema()` for the full reference, including the drill-down parameter.
 
-| Parameter       | Description                                                      |
-| --------------- | ---------------------------------------------------------------- |
-| `q`             | General keyword search across common metadata fields             |
-| `keyword`       | Alias for `q`                                                    |
-| `osti_id`       | Exact OSTI identifier                                            |
-| `title`         | Partial title match                                              |
-| `author`        | Partial author match                                             |
-| `authors`       | Partial author match                                             |
-| `subject`       | Partial subject match                                            |
-| `subjects`      | Partial subject match                                            |
-| `doi`           | Exact DOI                                                        |
-| `report_number` | Exact report number                                              |
-| `rows`          | Maximum number of Tier 1 records returned                        |
-| `download_all`  | Load all Oceans11 Tier 1 records and associated Tier 2 databases |
+| Parameter       | Stage      | Description                                                      |
+| --------------- | ---------- | ------------------------------------------------------------------ |
+| `q`             | Search     | General keyword search across common metadata fields             |
+| `keyword`       | Search     | Alias for `q`                                                    |
+| `osti_id`       | Search     | Exact OSTI identifier                                            |
+| `title`         | Search     | Partial title match                                              |
+| `author`        | Search     | Partial author match                                             |
+| `authors`       | Search     | Partial author match                                             |
+| `subject`       | Search     | Partial subject match                                            |
+| `subjects`      | Search     | Partial subject match                                            |
+| `doi`           | Search     | Exact DOI                                                        |
+| `report_number` | Search     | Exact report number                                              |
+| `rows`          | Search     | Maximum number of records returned                               |
+| `download_all`  | Search     | Fetch every record in the catalog, bypassing other filters        |
+| `queries`       | Search     | List of dicts - multiple independent queries, OR-combined, deduplicated |
+| `dataset_id`    | Drill-down | osti_id or title of a record already found via search - downloads that record's own database |
 
 ### Keyword Search
 
 ```python
-dsi = DSI(
-    backend_name="Oceans11",
-    params={"q": "heat", "rows": 5},
-    workspace="./heat/",
-)
+dsi.query(q="heat", rows=5)
 ```
 
 ### Title Search
 
 ```python
-dsi = DSI(
-    backend_name="Oceans11",
-    params={"title": "monopoly", "rows": 10},
-    workspace="./title/",
-)
+dsi.query(title="monopoly", rows=10)
 ```
 
 ### Report Number Search
 
 ```python
-dsi = DSI(
-    backend_name="Oceans11",
-    params={"report_number": "LA-UR-21-30892", "rows": 5},
-    workspace="./recordID/",
-)
+dsi.query(report_number="LA-UR-21-30892", rows=5)
 ```
 
 ### Multiple Queries
 
-A list of parameter dictionaries can be supplied to combine multiple independent searches. Results are merged and duplicate Tier 1 records are removed.
+Pass a list of parameter dictionaries via the `queries` keyword to combine multiple independent searches in one call. Results are merged into `records` and duplicate records are removed.
 
 ```python
-dsi = DSI(
-    backend_name="Oceans11",
-    params=[
+dsi.query(
+    queries=[
         {"q": "heat", "rows": 5},
         {"title": "monopoly", "rows": 5},
-    ],
-    workspace="./multiple_queries/",
+    ]
 )
 ```
 
 ### Download All Records
 
 ```python
-dsi = DSI(
-    backend_name="Oceans11",
-    params={"download_all": True},
-    workspace="./download_all/",
-)
+dsi.query(download_all=True)
 ```
 
-This loads all Tier 1 records and downloads the Tier 2 databases referenced by those records.
+This loads every record in the catalog (into `records`/`filesystem`). It does **not** download any per-record databases by itself - drill into a specific record's own database with `dataset_id` (see below), looping over matched records if you want them all.
+
+### Drilling Into One Record's Database
+
+Once you've found a record of interest from a `records` row, pass its `osti_id` (or `title`) as `dataset_id` to download and load that record's own database:
+
+```python
+dsi.query(dataset_id="2571471")
+```
+
+A record's own database can contain multiple tables, so this returns/prints each one separately rather than a single table. Each call to `dsi.query()` merges into the existing cached tables, so you can keep exploring with `list()`/`summary()`/`display()` between calls.
 
 ---
 
@@ -138,9 +130,9 @@ This loads all Tier 1 records and downloads the Tier 2 databases referenced by t
 
 The tables available from the backend depend on the records selected by the initial search.
 
-### Tier 1
+### Catalog-Level Tables
 
-Two catalog-level tables are loaded:
+Two catalog-level tables are loaded by a search:
 
 #### `records`
 
@@ -159,11 +151,11 @@ Contains dataset metadata such as:
 * `t2db_path`
 * `t2db_name`
 
-The `t2db_path` field identifies the locally downloaded Tier 2 database associated with a record.
+The `t2db_path` field identifies the locally downloaded database associated with a record, populated once that record has been drilled into.
 
 #### `filesystem`
 
-Contains filesystem metadata associated with the selected Tier 2 databases, such as:
+Contains filesystem metadata associated with each selected record's own database file, such as:
 
 * file origin
 * file size
@@ -171,11 +163,11 @@ Contains filesystem metadata associated with the selected Tier 2 databases, such
 * file UUID
 * remote file location
 
-### Tier 2
+### Drill-Down Tables
 
-Each selected Tier 1 record may reference a separate Tier 2 SQLite database.
+Each selected record may reference a separate SQLite database of its own.
 
-Tier 2 tables are loaded into the Oceans11 backend with the dataset/database name added as a prefix.
+Tables loaded from a record's own database are added to the Oceans11 backend with the dataset/database name as a prefix.
 
 For example:
 
@@ -186,9 +178,9 @@ heatequations_constants
 heat_files
 ```
 
-The exact Tier 2 table names depend on the datasets returned by the search.
+The exact table names depend on the dataset being drilled into.
 
-This naming scheme prevents tables from different Tier 2 databases from overwriting one another.
+This naming scheme prevents tables from different records' databases from overwriting one another.
 
 ---
 
@@ -213,7 +205,7 @@ print(tables)
 records = dsi.get_table("records", collection=True)
 ```
 
-Tier 2 tables can be retrieved in the same way:
+Tables loaded from a record's own database can be retrieved in the same way:
 
 ```python
 constants = dsi.get_table(
@@ -269,7 +261,9 @@ A summary can also be generated for a specific table:
 dsi.summary("records")
 ```
 
-### View the Schema
+### View the Query Schema
+
+Unlike SQL backends, `dsi.schema()` describes the search and drill-down parameters and return shapes - it's available immediately, even before any query has been run:
 
 ```python
 print(dsi.schema())
@@ -282,11 +276,12 @@ print(dsi.schema())
 Because Oceans11 is read-only, loaded data can be processed into a writable SQLite database for local analysis.
 
 ```python
-dsi = DSI(
-    backend_name="Oceans11",
-    params={"q": "heat", "rows": 5},
-    workspace="./heat/",
-)
+dsi = DSI(backend_name="Oceans11", workspace="./heat/")
+matches = dsi.query(q="heat", rows=5, collection=True)
+
+# Drill into each matched record so its own data is included below too
+for osti_id in matches["osti_id"]:
+    dsi.query(dataset_id=osti_id)
 
 dsi.process(
     "sqlite",
@@ -296,7 +291,7 @@ dsi.process(
 dsi.close()
 ```
 
-All tables currently loaded by the Oceans11 backend are passed to the destination backend, including Tier 1 and loaded Tier 2 tables.
+All tables currently loaded by the Oceans11 backend are passed to the destination backend, including catalog-level tables and any drilled-into record tables.
 
 The resulting SQLite database can then be opened normally with DSI:
 
@@ -321,14 +316,14 @@ The scripts in `examples/oceans11/` demonstrate common Oceans11 workflows.
 
 ### 1. `1.keyword.py`
 
-Performs a Tier 1 keyword search for Oceans11 records.
+Performs a keyword search for Oceans11 records, then explicitly drills into each matched record's own database.
 
 The example:
 
 * Creates a workspace
 * Searches using the `q` parameter
 * Limits the number of returned records
-* Downloads associated Tier 2 databases
+* Drills into each matched record's own database (`dataset_id=...`)
 * Processes the loaded data into SQLite
 * Lists the loaded tables
 * Retrieves selected metadata from `records`
@@ -343,14 +338,14 @@ python examples/oceans11/1.keyword.py
 
 ### 2. `2.search_title.py`
 
-Searches Oceans11 records using the `title` field.
+Searches Oceans11 records using the `title` field, then drills into each match's own data.
 
 The example:
 
 * Creates a workspace
 * Searches for records with a matching title
 * Limits the result count with `rows`
-* Downloads associated Tier 2 data
+* Drills into each matched record's own database
 * Processes the results into SQLite
 * Displays summary information
 
@@ -364,15 +359,13 @@ python examples/oceans11/2.search_title.py
 
 ### 3. `3.download_all.py`
 
-Downloads the complete Oceans11 catalog and all associated Tier 2 databases.
+Downloads the complete Oceans11 catalog, then explicitly drills into every record's own database.
 
 The example:
 
 * Creates a clean workspace
-* Initializes Oceans11 with `download_all=True`
-* Loads all Tier 1 records
-* Downloads referenced Tier 2 databases
-* Loads Tier 2 tables into DSI
+* Searches with `download_all=True` to load every record in the catalog
+* Loops over every matched record, drilling into its own database (`dataset_id=...`)
 * Processes all loaded tables into a local SQLite database
 * Displays summary information for the resulting data
 
@@ -392,23 +385,24 @@ Demonstrates the complete Oceans11 search-to-file workflow.
 
 The example:
 
-1. Searches Tier 1 metadata using a report number.
-2. Processes the selected Oceans11 metadata into SQLite.
-3. Retrieves the local Tier 2 database path from the `records` table.
-4. Opens the Tier 2 database with DSI.
-5. Queries the Tier 2 `files` table for selected files.
-6. Downloads the referenced files into a local directory.
+1. Searches catalog metadata using a report number.
+2. Drills into the matched record's own database (`dataset_id=...`) - this is what populates `t2db_path` on the `records` row.
+3. Processes the selected Oceans11 metadata into SQLite.
+4. Retrieves the local database path from the `records` table.
+5. Opens that database with DSI.
+6. Queries its `files` table for selected files.
+7. Downloads the referenced files into a local directory.
 
 This demonstrates the relationship between:
 
 ```text
-Oceans11 Tier 1
+Oceans11 search
       |
       v
 records.t2db_path
       |
       v
-Tier 2 SQLite database
+Drilled-into SQLite database
       |
       v
 files.url
@@ -430,22 +424,34 @@ python examples/oceans11/4.lookup_and_download.py
 A typical Oceans11 workflow is:
 
 ```text
-Search Oceans11
+Oceans11(workspace=...)
       |
       v
-Tier 1 records + filesystem
+Connection validated, catalog downloaded locally
       |
       v
-Download referenced Tier 2 database
+Search: dsi.query(...)  -->  search the catalog
       |
       v
-Load Tier 2 tables into DSI
+records + filesystem
+      |
+      v
+Inspect with list() / summary() / display() - pick a record of interest
+      |
+      v
+Drill-down: dsi.query(dataset_id=<osti_id or title>)
+      |
+      v
+Download that record's own database
+      |
+      v
+Load its tables into DSI (prefixed by database name)
       |
       +----------------------+
       |                      |
       v                      v
 Search / inspect        Process to SQLite
-Tier 2 metadata
+that database's metadata
       |
       v
 Locate file URLs
@@ -454,18 +460,19 @@ Locate file URLs
 Download selected files
 ```
 
-This allows users to search high-level dataset metadata before retrieving or working with dataset-specific information.
+This lets users search high-level dataset metadata first, then explicitly choose which record(s) to drill into for dataset-specific information - per-record downloads never happen implicitly.
 
 ---
 
 ## Notes
 
 * Oceans11 is a **read-only** DSI backend.
-* The Oceans11 catalog is downloaded to the specified `workspace`.
-* Tier 1 metadata is exposed through `records` and `filesystem`.
-* Tier 2 databases are downloaded only for the records selected by the search, unless `download_all=True` is used.
-* Tier 2 table names are prefixed with a human-readable dataset/database name.
-* The number and names of Tier 2 tables vary between datasets.
+* Initialization only opens/validates a connection (downloads the catalog to `workspace`); no search happens until `dsi.query()` is called - see `dsi.schema()` for its parameters, available even before any query has run.
+* Catalog-level metadata is exposed through `records` and `filesystem`, populated/merged by `dsi.query()` calls that don't pass `dataset_id`.
+* A record's own database is only downloaded via an explicit `dataset_id=...` drill-down call - not automatically from a search, even with `download_all=True` (that only loads every record in the catalog; loop over them and drill in explicitly if you want every record's database too).
+* Table names loaded from a record's own database are prefixed with a human-readable dataset/database name.
+* The number and names of tables loaded from a record's own database vary between datasets - a single `dataset_id=...` call can return/load several tables at once.
+* Each `dsi.query()` call merges into existing tables rather than replacing them.
 * `process()` can be used to save all currently loaded Oceans11 tables to a writable backend such as SQLite.
-* Actual dataset files referenced by Tier 2 metadata are not automatically downloaded by ordinary metadata searches. The `4.lookup_and_download.py` example demonstrates selective file retrieval.
+* Actual dataset files referenced by a record's database metadata are not automatically downloaded by ordinary metadata searches. The `4.lookup_and_download.py` example demonstrates selective file retrieval.
 * Use `dsi.close()` when finished with the backend.

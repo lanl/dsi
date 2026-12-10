@@ -1,6 +1,6 @@
 # OSTI Backend for DSI
 
-A read-only backend for accessing OSTI records via the REST API. Metadata is retrieved and exposed as a DSI-compatible table: `records`.
+A read-only backend for accessing OSTI records via the REST API. Initialization only opens and validates a connection. Metadata is retrieved via `dsi.query()`, which searches and merges matching records into a single DSI-compatible table: `records`.
 
 The U.S. Department of Energy's Office of Scientific and Technical Information (OSTI) catalog provides open access to DOE publications, openly released datasets, and software releases. The OSTI backend enables users to search and retrieve scientific and technical research metadata directly through DSI without downloading or managing the underlying dataset locally.
 
@@ -35,8 +35,12 @@ Query parameters are automatically formatted and filtered to the parameters supp
 ```python
 from dsi.dsi import DSI
 
-dsi = DSI(backend_name="OSTI", params={"q": "wildfire", "rows": 10})
-````
+# Only opens/validates a connection - no data loaded yet
+dsi = DSI(backend_name="OSTI")
+
+# Search - populates/merges into the 'records' table
+dsi.query(q="wildfire", rows=10)
+```
 
 ### List Available Tables
 
@@ -61,67 +65,56 @@ dsi.close()
 
 ## Supported Search Parameters
 
-The OSTI backend supports flexible record retrieval through the `params` argument. Search parameters correspond to fields supported by the OSTI.GOV `/records` endpoint.
+The OSTI backend supports flexible record retrieval through `dsi.query(**kwargs)`. Search parameters correspond to fields supported by the OSTI.GOV `/records` endpoint. See `dsi.schema()` for the full reference.
 
 ### Keyword Search 
 
 Use the `q` parameter to perform a general keyword search:
 
-```python 
-dsi = DSI(
-    backend_name="OSTI",
-    params={"q": "wildfire", "limit": 10}
-)
+```python
+dsi.query(q="wildfire", rows=10)
 ```
 
 ### Title Search 
 
 Use the `title` parameter to search for a term or phrase in the title: 
 
-```python 
-dsi = DSI( backend_name="OSTI", 
-    params={ "title": "machine learning", "rows": 10 } 
-)
+```python
+dsi.query(title="machine learning", rows=10)
 ```
 
 ### Author Search 
 
 Use the `author` parameter to search OSTI records by author:
-```python 
-dsi = DSI( backend_name="OSTI",     
-    params={ "author": "Linn", "rows": 10 } 
-)
+```python
+dsi.query(author="Linn", rows=10)
 ```
 
 ### OSTI ID 
 Use the `osti_id` parameter to retrieve a record by its unique OSTI identifier:
-```python 
-dsi = DSI( backend_name="OSTI", 
-    params={ "osti_id": "1234567" } 
-)
+```python
+dsi.query(osti_id="1234567")
 ```
 
 ### DOI Search 
 Use the `doi` parameter to search for a record using its Digital Object Identifier (DOI):
-```python 
-dsi = DSI( backend_name="OSTI", 
-    params={ "doi": "10.2172/1234567" }
-)
+```python
+dsi.query(doi="10.2172/1234567")
 ```
 
 ### Combined Parameters
 
-Multiple search parameters can be combined in a single request:
+Multiple search parameters can be combined in a single call:
 
 ```python
-dsi = DSI( backend_name="OSTI", 
-    params={ "q": "wildfire", 
-            "research_org": "Los Alamos National Laboratory", 
-            "publication_date_start": "01/01/2020", 
-            "has_fulltext": True, 
-            "sort": "publication_date", 
-            "order": "desc", 
-            "rows": 25 } 
+dsi.query(
+    q="wildfire",
+    research_org="Los Alamos National Laboratory",
+    publication_date_start="01/01/2020",
+    has_fulltext=True,
+    sort="publication_date",
+    order="desc",
+    rows=25,
 )
 ```
 
@@ -129,16 +122,13 @@ This allows a broad keyword search to be narrowed using additional metadata fiel
 
 ### Multiple Independent Queries
 
-The OSTI backend also accepts a list of parameter dictionaries. Each dictionary is submitted as an independent OSTI request.
+Pass a list of parameter dictionaries via the `queries` keyword. Each dictionary is submitted as an independent OSTI request.
 
-Results from all requests are combined into the `records` table and deduplicated using `osti_id` when available. If an OSTI ID is unavailable, the backend falls back to DOI and then title for deduplication.
+Results from all requests are merged into the `records` table and deduplicated using `osti_id` when available. If an OSTI ID is unavailable, the backend falls back to DOI and then title for deduplication.
 
 ```python
-from dsi.dsi import DSI
-
-dsi = DSI(
-    backend_name="OSTI",
-    params=[
+dsi.query(
+    queries=[
         {
             "q": "wildfire",
             "rows": 10
@@ -156,7 +146,7 @@ dsi = DSI(
 )
 ```
 
-This is useful when several independent OSTI searches should be combined into a single DSI records table.
+This is useful when several independent OSTI searches should be combined into a single DSI records table. Each call to `dsi.query()` merges into the existing `records` table rather than replacing it, so you can keep refining with more calls while exploring with `list()`/`summary()`/`display()` in between.
 
 ---
 
@@ -189,6 +179,7 @@ This is useful when several independent OSTI searches should be combined into a 
 | `order` | `str` | Specifies sort direction, typically `asc` or `desc`. | 
 | `rows` | `int` | Number of records requested per page. The backend defaults to `20`. | 
 | `page` | `int` | Results page to retrieve. The backend defaults to `1`. |
+| `queries` | `list[dict]` | Multiple independent queries, OR-combined and deduplicated by `osti_id` (falling back to `doi`, then `title`). Each dict uses the keys above. |
 
 ---
 
@@ -252,7 +243,7 @@ print(
         ]
     ]
 )
-````
+```
 
 ---
 
@@ -289,7 +280,7 @@ The complete OSTI API response for each record is preserved in:
 
 ```python
 raw_record  # Full OSTI API response for the record
-````
+```
 
 **Example:**
 
@@ -308,8 +299,6 @@ This ensures:
 * Future compatibility if additional OSTI metadata fields are introduced
 * Support for advanced workflows that require the original API response
 
-```
-
 ---
 
 ## Common DSI Operations
@@ -318,7 +307,15 @@ This ensures:
 
 ```python
 dsi.list()
-````
+```
+
+### View the Query Schema
+
+Unlike SQL backends, `dsi.schema()` describes the supported query parameters and return shape - it's available immediately, even before any query has been run:
+
+```python
+print(dsi.schema())
+```
 
 ### Get the Records Table
 
@@ -471,17 +468,18 @@ This example demonstrates how the OSTI backend can combine multiple independent 
 ## Notes
 
 - The OSTI backend is read-only and retrieves metadata from the OSTI.GOV REST API.
+- Initialization only opens/validates a connection; `dsi.query()` is the search entry point - see `dsi.schema()` for its parameters, available even before any query has run.
 - Retrieved data is exposed through a single DSI table named `records`.
 - Each row in `records` represents one OSTI record.
 - Frequently used OSTI metadata fields are extracted into dedicated columns.
 - The complete API response for each record is preserved in the `raw_record` column.
-- The backend supports both single-query parameter dictionaries and lists of independent parameter dictionaries.
-- Results from multiple queries are merged into the same `records` table and deduplicated using OSTI ID when available, with DOI and title used as fallbacks.
+- Each `dsi.query()` call merges into the existing `records` table rather than replacing it. Use the `queries=[...]` keyword within one call to submit multiple independent OSTI requests at once (OR-combined).
+- Results are deduplicated using OSTI ID when available, with DOI and title used as fallbacks.
 - When `osti_id` is the only supplied parameter, the backend retrieves the record through `/records/{osti_id}`. If additional parameters such as `rows` are supplied, the backend uses the `/records` search endpoint instead.
 - OSTI metadata can be transferred to another DSI backend, such as SQLite, using `dsi.process()`.
 - OSTI metadata can also be exported using DSI writers such as CSV.
 - Loaded metadata can be explored with standard DSI operations including `list()`, `get_table()`, `display()`, `summary()`, `search()`, and `find()`.
-- SQL-style `query()` operations are not supported directly by the OSTI backend.
+- `dsi.query()` now drives OSTI's search (not a SQL string) - pass search kwargs directly, e.g. `dsi.query(q="wildfire", rows=10)`.
 - Full-text documents are not downloaded automatically. When available, their locations are stored in `fulltext_url`.
 - `has_fulltext` indicates whether a full-text URL was provided for a record.
 

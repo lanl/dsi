@@ -1,7 +1,8 @@
 from dsi.dsi import DSI
 
 # Search OSTI records by title field
-dsi = DSI(backend_name="OSTI", params={"title": "climate model","rows": 10})
+dsi = DSI(backend_name="OSTI")
+dsi.query(title="climate model", rows=10)
 
 df = dsi.get_table("records", collection=True)
 
@@ -11,5 +12,3 @@ print(df[["osti_id", "title", "publication_date"]])
 dsi.summary()
 
 dsi.close()
-
-
