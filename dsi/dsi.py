@@ -1,10 +1,4 @@
 from dsi.core import Terminal #, Sync
-from dsi.backend.webserver.ndp import NDP
-from dsi.backend.webserver.osti import OSTI
-from dsi.backend.webserver.rcsbpdb import RCSBPDB
-from dsi.backend.webserver.oceans11 import Oceans11
-from dsi.backend.webserver.zenodo import Zenodo
-from dsi.backend.webserver.denodo import Denodo
 from collections import OrderedDict
 import numpy as np
 import pandas as pd
@@ -28,6 +22,15 @@ logger = logging.getLogger(__name__)
 
 TEMP_DB = ".temp_dsi.db"
 BACKEND_EXTENSIONS = {"sqlite": (".db", ".sqlite", ".sqlite3"), "duckdb": (".db", ".duckdb")}
+
+WEBSERVER_BACKENDS = {
+    "NDP":      "Read-only data catalog backend for discovering and querying NDP (CKAN-based) open data resources.",
+    "OSTI":     "Read-only data catalog backend for discovering and querying OSTI (REST-based) open data resources.",
+    "RCSBPDB":  "Read-only metadata backend for discovering and querying RCSBPDB/RCSB structure metadata.",
+    "Denodo":   "Read-only metadata backend for discovering and querying Denodo Data Catalog views.",
+    "Oceans11": "Read-only data catalog backend for discovering and querying Oceans11 (DSI-based) open data resources.",
+    "Zenodo":   "Read-only metadata backend for discovering and querying public Zenodo records.",
+}
 
 DATA_SOURCE_KWARGS = {"filename", "filenames", "folder_path", "git_repo_path", "collection"}
 READER_ALIASES = {
@@ -178,30 +181,20 @@ class DSI:
 
     def list_backends(self):
         """
-        Prints a list of valid backends that can be used in the `backend_name` argument in `backend()`
+        Prints a list of valid backends that can be used in the `backend_name` argument in `DSI()`
         """
-        print("\nValid Backends for `backend_name` in backend():\n" + "-" * 40)
+        print("\nValid Backends for `backend_name` in DSI():\n" + "-" * 40)
         print("Sqlite : Lightweight, file-based SQL backend. Default backend used by DSI API.")
         if importlib.util.find_spec("duckdb") is not None:
             print("DuckDB : In-process SQL backend optimized for fast analytics on large datasets.")
-        n = NDP(only_validate=True)
-        if n.validate_connection():
-            print("NDP : Read-only data catalog backend for discovering and querying NDP (CKAN-based) open data resources.")
-        n = OSTI(only_validate=True)
-        if n.validate_connection():
-            print("OSTI : Read-only data catalog backend for discovering and querying OSTI (REST-based) open data resources.")
-        n = RCSBPDB(only_validate=True)
-        if n.validate_connection():
-            print("RCSBPDB : Read-only metadata backend for discovering and querying RCSBPDB/RCSB structure metadata.")
-        n = Denodo(only_validate=True)
-        if n.validate_connection():
-            print("Denodo : Read-only metadata backend for discovering and querying Denodo Data Catalog views.")
-        n = Oceans11(only_validate=True)
-        if n.validate_connection(only_validate=True):
-            print("Oceans11 : Read-only data catalog backend for discovering and querying Oceans11 (DSI-based) open data resources.")
-        n = Zenodo(only_validate=True)
-        if n.validate_connection():
-            print("Zenodo : Read-only metadata backend for discovering and querying public Zenodo records.")
+        for name, description in WEBSERVER_BACKENDS.items():
+            try:
+                backend_class = self.t._get_class('backend', name)   # imports the module only now
+                reachable = self.t.valid_backend(backend_class(only_validate=True))
+            except Exception:   # missing optional package, bad config, network error
+                reachable = False
+            if reachable:
+                print(f"{name} : {description}")
         print()
 
 
@@ -484,8 +477,6 @@ class DSI:
             output = f.getvalue()
         except Exception as e:
             self.t._prefix_error(e, 'query() ERROR')
-            raise
-            e.args = (f"query() ERROR: {e.args[0]!s}", *e.args[1:]) if e.args else ("query() ERROR",)
             raise
 
         # this is warning output check
