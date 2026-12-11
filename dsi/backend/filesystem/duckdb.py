@@ -471,7 +471,7 @@ class DuckDB(Filesystem):
             - If `dict_return` is False: returns a DataFrame
             - If `dict_return` is True: returns an OrderedDict
         """
-        return self.query_artifacts(query=f"SELECT * FROM {table_name}", dict_return=dict_return)
+        return self.query_artifacts(query=f'SELECT * FROM {self.duckdb_compatible_name(table_name)}', dict_return=dict_return)
 
 
 
