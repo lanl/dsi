@@ -239,7 +239,7 @@ class DSI:
                 raise ValueError(f"schema() ERROR: {filename} does not define any primary or foreign key relations.")
 
             existing = set(self.list(True)) if self.t.valid_backend(self.main_backend_obj) else set()
-            if all_schema_tables <= existing:
+            if {name.replace(' ', '_').replace('-', '_') for name in all_schema_tables} <= existing:
                 try:
                     self.t.ingest()
                 except Exception as e:
@@ -249,7 +249,7 @@ class DSI:
                 self._discard_pending()
             else:
                 self.schema_read = True
-                self.schema_tables = all_schema_tables - existing
+                self.schema_tables = {t for t in all_schema_tables if t.replace(' ', '_').replace('-', '_') not in existing}
 
             msg = f"Successfully loaded the schema file: {filename}"
             logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
