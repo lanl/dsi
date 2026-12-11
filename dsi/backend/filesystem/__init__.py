@@ -89,9 +89,9 @@ class Filesystem(Backend, ABC):
             A DataType is a generic construct that defines the schema for the tables inside of SQL. 
             Used to execute CREATE TABLE statements.
         """
-        name = ""
-        properties = {}
-        unit_keys = [] #should be same length as number of keys in properties
+        name:str = ""
+        properties:dict = {}
+        unit_keys:list[str] = [] #should be same length as number of keys in properties
 
     def check_sql(self, sql: str, dialect: str) -> tuple[bool, str]:
         if dialect.lower() not in ["sqlite", "duckdb"]:

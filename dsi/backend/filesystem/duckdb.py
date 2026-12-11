@@ -128,6 +128,12 @@ class DuckDB(Filesystem):
 
 
 
+    def _sql_table_name(self, name):
+        """Name `name` the way ingest stored it: spaces/hyphens -> underscores, quoted if needed."""
+        return self.duckdb_compatible_name(name.replace(' ', '_').replace('-', '_'))
+
+
+
     def ingest_table_helper(self, types, foreign_query = None, isVerbose=False):
         """
         **Internal use only. Do not call**
@@ -147,10 +153,9 @@ class DuckDB(Filesystem):
             If True, prints the CREATE TABLE statements for debugging or inspection.
         """
         #checking if extra column needs to be added to a table
-        if self.cur.execute(f"""
-                            SELECT table_name FROM information_schema.tables 
-                            WHERE table_type = 'BASE TABLE' AND table_name = '{types.name}'
-                            """).fetchone():
+        stored_name = types.name[1:-1] if types.name.startswith('"') and types.name.endswith('"') else types.name
+        if self.cur.execute("""SELECT table_name FROM information_schema.tables
+                               WHERE table_type = 'BASE TABLE' AND lower(table_name) = lower(?)""", [stored_name]).fetchone():
             col_names = types.properties.keys()
             col_info = self.cur.execute(f"PRAGMA table_info({types.name});").fetchall()
             query_cols = [self.duckdb_compatible_name(column[1]) for column in col_info]
@@ -160,12 +165,7 @@ class DuckDB(Filesystem):
                     if col.lower() in [c.lower() for c in query_cols]:
                         raise ValueError("Cannot have duplicate column names")
                     temp_name = col + self.sql_type(types.properties[col])[0]
-                    try:
-                        self.cur.execute(f"ALTER TABLE {types.name} ADD COLUMN {temp_name};")
-                    except duckdb.Error as e:
-                        self.cur.execute("ROLLBACK")
-                        self.cur.execute("CHECKPOINT")
-                        raise duckdb.Error(e)
+                    self.cur.execute(f"ALTER TABLE {types.name} ADD COLUMN {temp_name};")
         else:
             sql_cols = ', '.join(types.unit_keys)
             str_query = "CREATE TABLE IF NOT EXISTS {} ({}".format(str(types.name), sql_cols)
@@ -179,12 +179,7 @@ class DuckDB(Filesystem):
 
             if isVerbose:
                 print(str_query)
-            try:
-                self.cur.execute(str_query)
-            except duckdb.Error as e:
-                self.cur.execute("ROLLBACK")
-                self.cur.execute("CHECKPOINT")
-                raise duckdb.Error(e)
+            self.cur.execute(str_query)
             self.types = types
 
 
@@ -212,159 +207,145 @@ class DuckDB(Filesystem):
 
         self.cur.execute("BEGIN TRANSACTION")
 
-        if self.list(True) is not None and list(artifacts.keys()) == ["dsi_relations"]: 
-            pk_list = artifacts["dsi_relations"]["primary_key"]
-            fk_list = artifacts["dsi_relations"]["foreign_key"]
-            pk_tables = set(t[0] for t in pk_list)
-            fk_tables = set(t[0] for t in fk_list if t[0] is not None)
-            all_schema_tables = pk_tables.union(fk_tables)
-            db_tables = [t for t in self.list(True) if t != "dsi_units"]
-
-            # check if tables from dsi_relations are all in the db
-            if all_schema_tables.issubset(set(db_tables)):
-                circ, _ = self.check_table_relations(all_schema_tables, artifacts["dsi_relations"])
-                if circ:
-                    raise ValueError("A complex schema with a circular dependency cannot be ingested into a DuckDB backend.")
-
-                drop_order = all_schema_tables
-                collect = self.process_artifacts()
-                if "dsi_relations" in collect.keys():
-                    curr_pk_tables = set(t[0] for t in collect["dsi_relations"]["primary_key"])
-                    curr_fk_tables = set(t[0] for t in collect["dsi_relations"]["foreign_key"] if t[0] is not None)
-                    curr_schema_tables = curr_pk_tables.union(curr_fk_tables)
-
-                    # need to drop and reingest all tables in old schema and new schema
-                    all_schema_tables = all_schema_tables.union(curr_schema_tables)
-
-                    _, ord_tables1 = self.check_table_relations(all_schema_tables, collect["dsi_relations"])
-                    drop_order = ord_tables1
-                
-                for table in drop_order:
-                    self.cur.execute(f'DROP TABLE IF EXISTS "{table}";')
-                try:
-                    self.con.commit()
-                except Exception as e:
-                    self.cur.execute("ROLLBACK")
-                    self.cur.execute("CHECKPOINT")
-                    raise duckdb.Error(e)
-                
-                #do not reingest tables not in old or new schema as they will be the same
-                non_schema_tables = set(db_tables) - all_schema_tables 
-                for t in non_schema_tables:
-                    del collect[t]
-                
-                collect["dsi_relations"] = artifacts["dsi_relations"]
-                artifacts = collect
-
-            else:
-                print("WARNING: Complex schemas can only be ingested after all referenced data tables are loaded into a database.")
-            
-
-        table_order = artifacts.keys()
-        if "dsi_relations" in artifacts.keys():
-            circular, ordered_tables = self.check_table_relations(artifacts.keys(), artifacts["dsi_relations"])
-
-            if circular:
-                raise ValueError("A complex schema with a circular dependency cannot be ingested into a DuckDB backend.")
-            else:
-                table_order = list(reversed(ordered_tables)) # ingest primary key tables first then children
-
-        if self.runTable and artifacts:
-            runTable_create = "CREATE TABLE IF NOT EXISTS runTable (run_id INTEGER PRIMARY KEY, run_timestamp TEXT UNIQUE);"
-            self.cur.execute(runTable_create)
-
-            sequence_run_id = "CREATE SEQUENCE IF NOT EXISTS seq_run_id START 1;"
-            self.cur.execute(sequence_run_id)
-            
-            timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            runTable_insert = f"INSERT INTO runTable VALUES (nextval('seq_run_id'), '{timestamp}');"
-            self.cur.execute(runTable_insert)
-
-        for tableName in table_order:
-            if tableName == "dsi_relations" or tableName == "dsi_units":
-                continue
-
-            tableData = artifacts[tableName]
-
-            types = self.DataType()
-            types.properties = {}
-            types.unit_keys = []
-
-            sql_table = tableName.replace(' ', '_').replace('-', '_')
-            types.name = self.duckdb_compatible_name(sql_table)
-
-            foreign_query = ""
-            for key in tableData:
-                sql_key = key.replace('-', '_')
-                sql_key = self.duckdb_compatible_name(re.sub(r'[\r\n]+', ' ', sql_key))
-                comboTuple = (tableName, key)
-                dsi_name = "dsi_relations"
-                if dsi_name in artifacts.keys() and comboTuple in artifacts[dsi_name]["foreign_key"]:
-                    foreignIndex = artifacts[dsi_name]["foreign_key"].index(comboTuple)
-                    primaryTuple = artifacts[dsi_name]['primary_key'][foreignIndex]
-                    primary_table = self.duckdb_compatible_name(primaryTuple[0].replace(' ', '_').replace('-', '_'))
-                    primary_col = self.duckdb_compatible_name(re.sub(r'[\r\n]+', ' ', primaryTuple[1].replace('-', '_')))
-                    foreign_query += f", FOREIGN KEY ({sql_key}) REFERENCES {primary_table} ({primary_col})"
-                
-                col_type, col_list = self.sql_type(tableData[key])
-                types.properties[sql_key] = col_list
-                
-                if dsi_name in artifacts.keys() and comboTuple in artifacts[dsi_name]["primary_key"]:
-                    types.unit_keys.append(sql_key + col_type + " PRIMARY KEY")
-                else:
-                    types.unit_keys.append(sql_key + col_type)
-            
-            self.ingest_table_helper(types, foreign_query)
-            
-            # skip insert if table is empty
-            if not all(v in ([], [""], [None]) for v in tableData.values()): 
-                col_names = ', '.join(types.properties.keys())
-                placeholders = ', '.join('?' * len(types.properties))
-
-                str_query = "INSERT INTO "
-                if self.runTable:
-                    run_id = self.cur.execute("SELECT run_id FROM runTable ORDER BY run_id DESC LIMIT 1;").fetchone()[0]
-                    str_query += "{} (run_id, {}) VALUES ({}, {});".format(str(types.name), col_names, run_id, placeholders)
-                else:
-                    str_query += "{} ({}) VALUES ({});".format(str(types.name), col_names, placeholders)
-                if isVerbose:
-                    print(str_query)
-                
-                rows = zip(*types.properties.values())
-                try:
-                    self.cur.executemany(str_query,rows)
-                except duckdb.Error as e:
-                    self.cur.execute("ROLLBACK")
-                    self.cur.execute("CHECKPOINT")
-                    raise duckdb.Error(e)
-                
-            self.types = types # This will only copy the last table from artifacts (collections input)            
-
-        if "dsi_units" in artifacts.keys():
-            create_query = "CREATE TABLE IF NOT EXISTS dsi_units (table_name TEXT, column_name TEXT, unit TEXT)"
-            self.cur.execute(create_query)
-            units_data = artifacts["dsi_units"]
-            for table_val, col_val, unit_val in zip(units_data["table_name"], units_data["column_name"], units_data["unit"]):
-                unit_result = self.cur.execute("""SELECT unit FROM dsi_units WHERE 
-                                                table_name = ? AND column_name = ?;""", [table_val, col_val]).fetchone()
-                if unit_result and unit_result[0] != unit_val: #checks if unit for same table and col exists in db and if units match
-                    self.cur.execute("ROLLBACK")
-                    raise TypeError(f"Cannot ingest different units for the column {col_val} in {table_val}")
-                elif not unit_result:
-                    try:
-                        self.cur.execute("INSERT INTO dsi_units VALUES (?, ?, ?)", [table_val, col_val, unit_val])
-                    except duckdb.Error as e:
-                        self.cur.execute("ROLLBACK")
-                        self.cur.execute("CHECKPOINT")
-                        raise duckdb.Error(e)
-                            
         try:
+            if self.list(True) is not None and list(artifacts.keys()) == ["dsi_relations"]: 
+                def stored_table(t): return None if t is None else t.replace(' ', '_').replace('-', '_')
+                def stored_col(c):   return None if c is None else c.replace('-', '_')
+                rel = artifacts["dsi_relations"]
+                rel["primary_key"] = [(stored_table(t), stored_col(c)) for t, c in rel["primary_key"]]
+                rel["foreign_key"] = [(stored_table(t), stored_col(c)) for t, c in rel["foreign_key"]]
+                pk_list = rel["primary_key"]
+                fk_list = rel["foreign_key"]
+                pk_tables = set(t[0] for t in pk_list)
+                fk_tables = set(t[0] for t in fk_list if t[0] is not None)
+                all_schema_tables = pk_tables.union(fk_tables)
+                db_tables = [t for t in self.list(True) if t != "dsi_units"]
+
+                # check if tables from dsi_relations are all in the db
+                if all_schema_tables.issubset(set(db_tables)):
+                    circ, _ = self.check_table_relations(all_schema_tables, artifacts["dsi_relations"])
+                    if circ:
+                        raise ValueError("A complex schema with a circular dependency cannot be ingested into a DuckDB backend.")
+
+                    drop_order = all_schema_tables
+                    collect = self.process_artifacts()
+                    if "dsi_relations" in collect.keys():
+                        curr_pk_tables = set(t[0] for t in collect["dsi_relations"]["primary_key"])
+                        curr_fk_tables = set(t[0] for t in collect["dsi_relations"]["foreign_key"] if t[0] is not None)
+                        curr_schema_tables = curr_pk_tables.union(curr_fk_tables)
+
+                        # need to drop and reingest all tables in old schema and new schema
+                        all_schema_tables = all_schema_tables.union(curr_schema_tables)
+
+                        _, ord_tables1 = self.check_table_relations(all_schema_tables, collect["dsi_relations"])
+                        drop_order = ord_tables1
+
+                    for table in drop_order:
+                        self.cur.execute(f'DROP TABLE IF EXISTS "{table}";')
+                    
+                    #do not reingest tables not in old or new schema as they will be the same
+                    non_schema_tables = set(db_tables) - all_schema_tables 
+                    for t in non_schema_tables:
+                        del collect[t]
+                    
+                    collect["dsi_relations"] = artifacts["dsi_relations"]
+                    artifacts = collect
+
+                else:
+                    raise ValueError("Complex schemas can only be ingested after all referenced data tables are loaded.")
+                
+
+            table_order = artifacts.keys()
+            if "dsi_relations" in artifacts.keys():
+                circular, ordered_tables = self.check_table_relations(artifacts.keys(), artifacts["dsi_relations"])
+
+                if circular:
+                    raise ValueError("A complex schema with a circular dependency cannot be ingested into a DuckDB backend.")
+                else:
+                    table_order = list(reversed(ordered_tables)) # ingest primary key tables first then children
+
+            if self.runTable and artifacts:
+                runTable_create = "CREATE TABLE IF NOT EXISTS runTable (run_id INTEGER PRIMARY KEY, run_timestamp TEXT UNIQUE);"
+                self.cur.execute(runTable_create)
+
+                sequence_run_id = "CREATE SEQUENCE IF NOT EXISTS seq_run_id START 1;"
+                self.cur.execute(sequence_run_id)
+                
+                timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                runTable_insert = f"INSERT INTO runTable VALUES (nextval('seq_run_id'), '{timestamp}');"
+                self.cur.execute(runTable_insert)
+
+            for tableName in table_order:
+                if tableName == "dsi_relations" or tableName == "dsi_units":
+                    continue
+
+                tableData = artifacts[tableName]
+
+                types = self.DataType()
+                types.properties = {}
+                types.unit_keys = []
+
+                types.name = self._sql_table_name(tableName)
+
+                foreign_query = ""
+                for key in tableData:
+                    sql_key = key.replace('-', '_')
+                    sql_key = self.duckdb_compatible_name(re.sub(r'[\r\n]+', ' ', sql_key))
+                    comboTuple = (tableName, key)
+                    dsi_name = "dsi_relations"
+                    if dsi_name in artifacts.keys() and comboTuple in artifacts[dsi_name]["foreign_key"]:
+                        foreignIndex = artifacts[dsi_name]["foreign_key"].index(comboTuple)
+                        primaryTuple = artifacts[dsi_name]['primary_key'][foreignIndex]
+                        primary_table = self._sql_table_name(primaryTuple[0])
+                        primary_col = self.duckdb_compatible_name(re.sub(r'[\r\n]+', ' ', primaryTuple[1].replace('-', '_')))
+                        foreign_query += f", FOREIGN KEY ({sql_key}) REFERENCES {primary_table} ({primary_col})"
+                    
+                    col_type, col_list = self.sql_type(tableData[key])
+                    types.properties[sql_key] = col_list
+                    
+                    if dsi_name in artifacts.keys() and comboTuple in artifacts[dsi_name]["primary_key"]:
+                        types.unit_keys.append(sql_key + col_type + " PRIMARY KEY")
+                    else:
+                        types.unit_keys.append(sql_key + col_type)
+                
+                self.ingest_table_helper(types, foreign_query)
+                
+                # skip insert if table is empty
+                if not all(v in ([], [""], [None]) for v in tableData.values()): 
+                    col_names = ', '.join(types.properties.keys())
+                    placeholders = ', '.join('?' * len(types.properties))
+
+                    str_query = "INSERT INTO "
+                    if self.runTable:
+                        run_id = self.cur.execute("SELECT run_id FROM runTable ORDER BY run_id DESC LIMIT 1;").fetchone()[0]
+                        str_query += "{} (run_id, {}) VALUES ({}, {});".format(str(types.name), col_names, run_id, placeholders)
+                    else:
+                        str_query += "{} ({}) VALUES ({});".format(str(types.name), col_names, placeholders)
+                    if isVerbose:
+                        print(str_query)
+                    
+                    rows = zip(*types.properties.values())
+                    self.cur.executemany(str_query,rows)
+                    
+                self.types = types # This will only copy the last table from artifacts (collections input)            
+
+            if "dsi_units" in artifacts.keys():
+                create_query = "CREATE TABLE IF NOT EXISTS dsi_units (table_name TEXT, column_name TEXT, unit TEXT)"
+                self.cur.execute(create_query)
+                units_data = artifacts["dsi_units"]
+                for table_val, col_val, unit_val in zip(units_data["table_name"], units_data["column_name"], units_data["unit"]):
+                    unit_result = self.cur.execute("""SELECT unit FROM dsi_units WHERE 
+                                                    table_name = ? AND column_name = ?;""", [table_val, col_val]).fetchone()
+                    if unit_result and unit_result[0] != unit_val: #checks if unit for same table and col exists in db and if units match
+                        raise TypeError(f"Cannot ingest different units for the column {col_val} in {table_val}")
+                    elif not unit_result:
+                        self.cur.execute("INSERT INTO dsi_units VALUES (?, ?, ?)", [table_val, col_val, unit_val])
+
             self.cur.execute("COMMIT")
-            self.cur.execute("FORCE CHECKPOINT")
-        except duckdb.Error as e:
+        except Exception:
             self.cur.execute("ROLLBACK")
-            self.cur.execute("FORCE CHECKPOINT")
-            raise duckdb.Error(e)
+            raise
+        self.cur.execute("FORCE CHECKPOINT")
 
 
 
@@ -471,7 +452,7 @@ class DuckDB(Filesystem):
             - If `dict_return` is False: returns a DataFrame
             - If `dict_return` is True: returns an OrderedDict
         """
-        return self.query_artifacts(query=f'SELECT * FROM {self.duckdb_compatible_name(table_name)}', dict_return=dict_return)
+        return self.query_artifacts(query=f'SELECT * FROM {self._sql_table_name(table_name)}', dict_return=dict_return)
 
 
 
@@ -528,12 +509,13 @@ class DuckDB(Filesystem):
 
         if not only_units_relations:
             for item in tableList:
-                tableName = self.duckdb_compatible_name(item[0])
+                tableName = item[0]
+                sql_table_name = self.duckdb_compatible_name(item[0])
 
-                tableInfo = self.cur.execute(f"PRAGMA table_info({tableName});").fetchdf()
-                colDict = OrderedDict((self.duckdb_compatible_name(col), []) for col in tableInfo['name'])
+                tableInfo = self.cur.execute(f"PRAGMA table_info({sql_table_name});").fetchdf()
+                colDict = OrderedDict((col, []) for col in tableInfo['name'])
 
-                data = self.cur.execute(f"SELECT * FROM {tableName};").fetchall()
+                data = self.cur.execute(f"SELECT * FROM {sql_table_name};").fetchall()
                 for row in data:
                     for colName, val in zip(colDict.keys(), row):
                         if val == "NULL":
@@ -547,15 +529,15 @@ class DuckDB(Filesystem):
                                   SELECT table_name, constraint_column_names, referenced_table, referenced_column_names
                                   FROM duckdb_constraints() WHERE constraint_type = 'FOREIGN KEY'""").fetchall()
         for row in fkData:
-            curr_pk = (self.duckdb_compatible_name(row[2]), self.duckdb_compatible_name(row[3][0]))
+            curr_pk = (row[2], row[3][0])
             artifact["dsi_relations"]["primary_key"].append(curr_pk)
-            artifact["dsi_relations"]["foreign_key"].append((self.duckdb_compatible_name(row[0]), self.duckdb_compatible_name(row[1][0])))
+            artifact["dsi_relations"]["foreign_key"].append((row[0], row[1][0]))
             pk_list.append(curr_pk)
         
         pkData = self.cur.execute("""SELECT table_name, constraint_column_names FROM duckdb_constraints() 
                                   WHERE constraint_type = 'PRIMARY KEY'""").fetchall()
         for pk_table, pk_col in pkData:
-            curr_pk = (self.duckdb_compatible_name(pk_table), self.duckdb_compatible_name(pk_col[0]))
+            curr_pk = (pk_table, pk_col[0])
             if curr_pk not in pk_list:
                 artifact["dsi_relations"]["primary_key"].append(curr_pk)
                 artifact["dsi_relations"]["foreign_key"].append((None, None))
@@ -742,30 +724,25 @@ class DuckDB(Filesystem):
                                      SELECT table_name FROM information_schema.tables
                                      WHERE table_schema = 'main' AND table_type = 'BASE TABLE'
                                      """).fetchall()
-        tableList = [self.duckdb_compatible_name(table[0]) for table in tableList]
+        tableList = [table[0] for table in tableList]
         query_list = []
         for table in tableList:
-            colList = self.cur.execute(f"PRAGMA table_info({table});").fetchall()
-            all_cols = [self.duckdb_compatible_name(col[1]) for col in colList]
-            result = ', '.join(str(i) for i in all_cols)
-            table_row_query = ""
+            sql_table = self.duckdb_compatible_name(table)
+            colList = self.cur.execute(f"PRAGMA table_info({sql_table});").fetchall()
+            plain_cols = [col[1] for col in colList]
+            sql_cols = [self.duckdb_compatible_name(c) for c in plain_cols]
             if row:
-                table_row_query = f"""SELECT '{table}', ROW_NUMBER() OVER () AS row_number, '{result}', *
-                                      FROM {table} WHERE """
-                for col in all_cols:
-                    table_row_query += f"CAST({col} AS TEXT) ILIKE ? OR "
-                table_row_query = table_row_query[:-4] + ";"
+                table_row_query = f"""SELECT '{table}', ROW_NUMBER() OVER () AS row_number, '{', '.join(plain_cols)}', *
+                                      FROM {sql_table} WHERE """
+                table_row_query += " OR ".join(f"CAST({c} AS TEXT) ILIKE ?" for c in sql_cols) + ";"
             else:
-                casted_cols = ""
-                for col in all_cols:
-                    casted_cols += f"CAST({col} AS TEXT) AS {col}, "
-                casted_cols = casted_cols[:-2]
+                casted_cols = ", ".join(f"CAST({c} AS TEXT) AS {c}" for c in sql_cols)
                 table_row_query = f"""SELECT '{table}', original_row_num, column_name, column_value
-                FROM ( SELECT * FROM (SELECT ROW_NUMBER() OVER () AS original_row_num, {casted_cols} FROM {table} )
-                UNPIVOT (column_value FOR column_name IN ({result}))) AS unpvt
+                FROM ( SELECT * FROM (SELECT ROW_NUMBER() OVER () AS original_row_num, {casted_cols} FROM {sql_table} )
+                UNPIVOT (column_value FOR column_name IN ({', '.join(sql_cols)}))) AS unpvt
                 WHERE column_value ILIKE ?;"""
 
-            params = (f"%{query_object}%",) * (len(all_cols) if row else 1)
+            params = (f"%{query_object}%",) * (len(sql_cols) if row else 1)
             table_row_return = self.cur.execute(table_row_query, params).fetchall()
             query_list += table_row_return
 
@@ -822,13 +799,13 @@ class DuckDB(Filesystem):
         tableList = self.cur.execute("""SELECT table_name FROM information_schema.tables
                                         WHERE table_schema = 'main' AND table_type = 'BASE TABLE'
                                         """).fetchall()
-        tableList = [self.duckdb_compatible_name(table[0]) for table in tableList]
+        tableList = [table[0] for table in tableList]
 
         all_tables = []
         col_list = []
         pragma_col_name = column_name[1:-1] if column_name[0] == '"' and column_name[-1] == '"' else column_name
         for table in tableList:
-            colData = self.cur.execute(f"PRAGMA table_info({table})").fetchall()
+            colData = self.cur.execute(f"PRAGMA table_info({self.duckdb_compatible_name(table)})").fetchall()
             columns = [row[1] for row in colData]
             if pragma_col_name in columns:
                 all_tables.append(table)
@@ -838,6 +815,7 @@ class DuckDB(Filesystem):
             if (user_column[0] == "'" and user_column[-1] == "'") or (user_column[0] == '"' and user_column[-1] == '"'):
                 print(f"WARNING: {user_column} is not a column in this database. Ensure the column is written first.")
             print(f"WARNING: '{user_column}' is not a column in this database. Ensure the column is written first.")
+            return
         old_relation = relation
         old_col_name = column_name
         if relation[0] == '(' and relation[-1] == ')':
@@ -852,7 +830,8 @@ class DuckDB(Filesystem):
                 relation = relation[1:-1]
             relation = f"ILIKE '%{relation}%'"
 
-        query = f"SELECT * FROM (SELECT ROW_NUMBER() OVER () AS row_num, * FROM {all_tables[0]}) WHERE {column_name} {relation}"
+        sql_first = self.duckdb_compatible_name(all_tables[0])
+        query = f"SELECT * FROM (SELECT ROW_NUMBER() OVER () AS row_num, * FROM {sql_first}) WHERE {column_name} {relation}"
         output_data = self.cur.execute(query).fetchall()
 
         if not output_data and len(all_tables) == 1:
@@ -863,7 +842,7 @@ class DuckDB(Filesystem):
             print("Use `dsi.query('SQL QUERY')` to retrieve the matching rows for a specific table")
             print(f"These are possible SQL queries based on the '{old_col_name}':")
             for tb in all_tables:
-                print(f" - SELECT * FROM {tb} WHERE {column_name} {relation}")
+                print(f" - SELECT * FROM {self.duckdb_compatible_name(tb)} WHERE {column_name} {relation}")
 
         return_list = []
         for row in output_data:
@@ -893,15 +872,16 @@ class DuckDB(Filesystem):
                                      """).fetchall()
         if not tableList:
             return None
-        tableList = [self.duckdb_compatible_name(table[0]) for table in tableList]
-        
+        tableList = [table[0] for table in tableList]
+
         info_list = []
         for table in tableList:
-            colList = self.cur.execute(f"PRAGMA table_info({table});").fetchall()
+            sql_name = self.duckdb_compatible_name(table)
+            colList = self.cur.execute(f"PRAGMA table_info({sql_name});").fetchall()
             num_cols = len(colList)
-            num_rows = self.cur.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            num_rows = self.cur.execute(f"SELECT COUNT(*) FROM {sql_name}").fetchone()[0]
             info_list.append((table, num_cols, num_rows))
-        
+
         if collection:
             return [t[0] for t in info_list]
         else:
@@ -918,8 +898,7 @@ class DuckDB(Filesystem):
             Prints and returns the number of tables in this backend
         """
         table_count = self.cur.execute("""
-                                       SELECT COUNT(*) 
-                                       FROM information_schema.tables 
+                                       SELECT COUNT(*) FROM information_schema.tables 
                                        WHERE table_schema NOT IN ('information_schema', 'pg_catalog')
                                        """).fetchone()[0]
         if table_count != 1:
@@ -944,7 +923,7 @@ class DuckDB(Filesystem):
 
             If None (default), all columns are displayed.
         """
-        table_name = self.duckdb_compatible_name(table_name.replace(' ', '_'))
+        table_name = self._sql_table_name(table_name)
         duckdb_table_name = table_name[1:-1] if table_name[0] == '"' and table_name[-1] == '"' else table_name
         if self.cur.execute(f"""SELECT COUNT(*) FROM information_schema.tables 
                                 WHERE table_name = '{duckdb_table_name}'""").fetchone()[0] == 0:
@@ -952,7 +931,7 @@ class DuckDB(Filesystem):
         if display_cols is None:
             df = self.cur.execute(f"SELECT * FROM {table_name} LIMIT {num_rows};").fetchdf()
         else:
-            sql_list = ", ".join(display_cols)
+            sql_list = ", ".join(self.duckdb_compatible_name(c.replace('-', '_')) for c in display_cols)
             try:
                 df = self.cur.execute(f"SELECT {sql_list} FROM {table_name} LIMIT {num_rows};").fetchdf()
             except Exception:
@@ -978,21 +957,21 @@ class DuckDB(Filesystem):
                                         SELECT table_name FROM information_schema.tables
                                         WHERE table_schema = 'main' AND table_type = 'BASE TABLE'
                                         """).fetchall()
-            tableList = [self.duckdb_compatible_name(table[0]) for table in tableList]
+            tableList = [table[0] for table in tableList]
 
-            summary_list = []
+            summary_list = [tableList]
             for table in tableList:
-                headers, rows = self.summary_helper(table)
+                headers, rows = self.summary_helper(self.duckdb_compatible_name(table))
                 summary_list.append(pd.DataFrame(rows, columns=headers, dtype=object))
-            summary_list.insert(0, tableList)
             return summary_list
         else:
-            table_name = self.duckdb_compatible_name(table_name.replace(' ', '_'))
-            duckdb_table_name = table_name[1:-1] if table_name[0] == '"' and table_name[-1] == '"' else table_name
-            if self.cur.execute(f"""SELECT COUNT(*) FROM information_schema.tables 
-                                WHERE table_name = '{duckdb_table_name}'""").fetchone()[0] == 0:
+            stored_name = table_name.replace(' ', '_').replace('-', '_')   # how ingest stored it
+            sql_name = self.duckdb_compatible_name(stored_name)          # how to write it in SQL
+            exists = self.cur.execute("SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = lower(?)",
+                                      [stored_name]).fetchone()[0]
+            if not exists:
                 raise ValueError(f"'{table_name}' does not exist in this DuckDB database")
-            headers, rows = self.summary_helper(table_name)
+            headers, rows = self.summary_helper(sql_name)
             return pd.DataFrame(rows, columns=headers, dtype=object)
 
 
@@ -1060,8 +1039,8 @@ class DuckDB(Filesystem):
             temp_data = self.process_artifacts()
         elif isinstance(table_name, str) and isinstance(collection, pd.DataFrame):
             # if single table doesn't exist, skip all relations/dependencies checking
-            if self.cur.execute(f"""SELECT COUNT(*) FROM information_schema.tables 
-                                WHERE table_name = '{table_name}'""").fetchone()[0] == 0:
+            if self.cur.execute("SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = lower(?)",
+                                [table_name.replace(' ', '_').replace('-', '_')]).fetchone()[0] == 0:
                 not_exists = True
                 temp_data[table_name] = OrderedDict(collection.to_dict(orient='list'))
                 table_name = []
@@ -1088,7 +1067,7 @@ class DuckDB(Filesystem):
                 if len(new_data) != len(set(new_data)):
                     raise ValueError(f"{name}'s primary key column, {result}, must have unique data")
 
-                rows = self.cur.execute(f"SELECT {result} FROM {name}").fetchall()
+                rows = self.cur.execute(f"SELECT {self.duckdb_compatible_name(result)} FROM {self._sql_table_name(name)}").fetchall()
                 old_data = [row[0] for row in rows]
                 if old_data != new_data:
                     if any(isinstance(x, float) for x in new_data):

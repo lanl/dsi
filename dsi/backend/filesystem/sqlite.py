@@ -1,8 +1,6 @@
 import sqlite3
 import re
-import subprocess
 from datetime import datetime
-import textwrap
 import pandas as pd
 from sqlglot import parse_one, exp
 import os
@@ -83,6 +81,12 @@ class Sqlite(Filesystem):
 
 
 
+    def _sql_table_name(self, name:str):
+        """Name `name` the way ingest stored it: spaces/hyphens -> underscores, quoted if needed."""
+        return self.sqlite_compatible_name(name.replace(' ', '_').replace('-', '_'))
+
+
+
     def ingest_table_helper(self, types, foreign_query = None, isVerbose=False):
         """
         **Internal use only. Do not call**
@@ -102,7 +106,8 @@ class Sqlite(Filesystem):
             If True, prints the CREATE TABLE statements for debugging or inspection.
         """
         #checking if extra column needs to be added to a table
-        if self.cur.execute(f"SELECT name FROM sqlite_master WHERE type='table' AND name='{types.name}';").fetchone():
+        stored_name = types.name[1:-1] if types.name.startswith('"') and types.name.endswith('"') else types.name
+        if self.cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", [stored_name]).fetchone():
             col_names = types.properties.keys()
             col_info = self.cur.execute(f"PRAGMA table_info({types.name});").fetchall()
             query_cols = [self.sqlite_compatible_name(column[1]) for column in col_info]
@@ -112,11 +117,7 @@ class Sqlite(Filesystem):
                     if col.lower() in [c.lower() for c in query_cols]:
                         raise ValueError("Cannot have duplicate column names")
                     temp_name = col + self.sql_type(types.properties[col])[0]
-                    try:
-                        self.cur.execute(f"ALTER TABLE {types.name} ADD COLUMN {temp_name};")
-                    except sqlite3.Error as e:
-                        self.con.rollback()
-                        raise sqlite3.Error(e)
+                    self.cur.execute(f"ALTER TABLE {types.name} ADD COLUMN {temp_name};")
         else:
             sql_cols = ', '.join(types.unit_keys)
             str_query = "CREATE TABLE IF NOT EXISTS {} ({}".format(str(types.name), sql_cols)
@@ -130,11 +131,7 @@ class Sqlite(Filesystem):
 
             if isVerbose:
                 print(str_query)
-            try:
-                self.cur.execute(str_query)
-            except sqlite3.Error as e:
-                self.con.rollback()
-                raise sqlite3.Error(e)
+            self.cur.execute(str_query)
             self.types = types
 
 
@@ -158,175 +155,163 @@ class Sqlite(Filesystem):
         """
         artifacts = collection
 
-        # if "dsi_relations" in artifacts.keys():
-        #     self.cur.execute("PRAGMA FOREIGN KEYS = ON;")
-        #     self.con.commit()
-
-        #there are tables in db, only dsi_relations to be ingested
-        if self.list(True) is not None and list(artifacts.keys()) == ["dsi_relations"]:
-            pk_list = artifacts["dsi_relations"]["primary_key"]
-            fk_list = artifacts["dsi_relations"]["foreign_key"]
-            pk_tables = set(t[0] for t in pk_list)
-            fk_tables = set(t[0] for t in fk_list if t[0] is not None)
-            all_schema_tables = pk_tables.union(fk_tables)
-            db_tables = [t for t in self.list(True) if t != "dsi_units"]
-            # check if tables from dsi_relations are all in the db
-            if all_schema_tables.issubset(set(db_tables)):
-                for table in all_schema_tables:
-                    pk_cols = list({v for k, v in pk_list if k == table})
-                    fk_dict = {fks[1]: pks for pks, fks, in zip(pk_list, fk_list) if fks[0] == table}
-                    
-                    #1. create new table using existing table's columns but with new relations
-                        # use consistent naming scheme. ex: table1 --> table1_dsi_temmp
-                    create_stmt = f"CREATE TABLE {table}_dsi_temp ("
-                    table_info = self.cur.execute(f"PRAGMA table_info({table});").fetchall()
-                    for col in table_info:
-                        if col[1] in pk_cols:
-                            create_stmt += f"{col[1]} {col[2]} PRIMARY KEY, "
-                        else:
-                            create_stmt += f"{col[1]} {col[2]}, "
-                    
-                    if fk_dict:
-                        fk_stmt = ""
-                        for k, v in fk_dict.items():
-                            if k not in create_stmt:
-                                msg = f"Input schema references a nonexistent column, {k}, in the foreign_key section of {table}"
-                                raise ValueError(msg)
-                            fk_stmt += f"FOREIGN KEY ({k}) REFERENCES {v[0]}({v[1]}), "
-                        create_stmt += fk_stmt
-                    create_stmt = create_stmt[:-2] + ");"
-
-                    #2. move all data from existing to new table
-                    try:
-                        self.cur.execute(create_stmt)
-                        self.cur.execute(f"INSERT INTO {table}_dsi_temp SELECT * FROM {table};")
-                    except sqlite3.Error as e:
-                        self.con.rollback()
-                        raise sqlite3.Error(e)
-                
-                # check if other non-schema tables have constraints -- if yes, make temp table, move data, and drop old table with schema tables
-                other_tables = list(set(db_tables) - all_schema_tables)
-                for table in other_tables:
-                    table_info = self.cur.execute(f"PRAGMA table_info({table});").fetchall()
-                    if any(col[5] > 0 for col in table_info) or len(self.cur.execute(f"PRAGMA foreign_key_list({table});").fetchall()) > 0:
-                        create_stmt = f"CREATE TABLE {table}_dsi_temp ("
-                        create_stmt += ", ".join(f"{col[1]} {col[2]}" for col in table_info)
-                        create_stmt += ");"
-                        try:
-                            self.cur.execute(create_stmt)
-                            self.cur.execute(f"INSERT INTO {table}_dsi_temp SELECT * FROM {table};")
-                        except sqlite3.Error as e:
-                            self.con.rollback()
-                            raise sqlite3.Error(e)
-                        all_schema_tables.add(table)
-
-                # reaching here means no errors with new schema --- SQLITE doesn't care about order of tables deleted
-                # drop all tables in schema and rename temp tables to original names
-                for table in all_schema_tables:
-                    self.cur.execute(f'DROP TABLE IF EXISTS "{table}";')
-                    self.cur.execute(f'ALTER TABLE {table}_dsi_temp RENAME TO {table};')
-                
-                try:
-                    self.con.commit()
-                except Exception as e:
-                    self.con.rollback()
-                    raise sqlite3.Error(e)
-            
-                return #early return so dont make any other changes to db
-            else:
-                print("WARNING: Complex schemas can only be ingested after all referenced data tables are loaded into a database.")
-            
-        if self.runTable and artifacts:
-            runTable_create = "CREATE TABLE IF NOT EXISTS runTable (run_id INTEGER PRIMARY KEY AUTOINCREMENT, run_timestamp TEXT UNIQUE);"
-            self.cur.execute(runTable_create)
-
-            timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            runTable_insert = f"INSERT INTO runTable (run_timestamp) VALUES ('{timestamp}');"
-            self.cur.execute(runTable_insert)
-
-        for tableName, tableData in artifacts.items():
-            if tableName == "dsi_relations" or tableName == "dsi_units":
-                continue
-
-            types = self.DataType()
-            types.properties = {}
-            types.unit_keys = []
-
-            sql_table = tableName.replace(' ', '_').replace('-', '_')
-            types.name = self.sqlite_compatible_name(sql_table)
-
-            foreign_query = ""
-            for key in tableData:
-                sql_key = key.replace('-', '_')
-                sql_key = self.sqlite_compatible_name(re.sub(r'[\r\n]+', ' ', sql_key))
-                comboTuple = (tableName, key)
-                dsi_name = "dsi_relations"
-                if dsi_name in artifacts.keys() and comboTuple in artifacts[dsi_name]["foreign_key"]:
-                    foreignIndex = artifacts[dsi_name]["foreign_key"].index(comboTuple)
-                    primaryTuple = artifacts[dsi_name]['primary_key'][foreignIndex]
-                    primary_table = self.sqlite_compatible_name(primaryTuple[0].replace(' ', '_').replace('-', '_'))
-                    primary_col = self.sqlite_compatible_name(re.sub(r'[\r\n]+', ' ', primaryTuple[1].replace('-', '_')))
-                    foreign_query += f", FOREIGN KEY ({sql_key}) REFERENCES {primary_table} ({primary_col})"
-                
-                col_type, col_list = self.sql_type(tableData[key])
-                types.properties[sql_key] = col_list
-
-                if dsi_name in artifacts.keys() and comboTuple in artifacts[dsi_name]["primary_key"]:
-                    types.unit_keys.append(sql_key + col_type + " PRIMARY KEY")
-                else:
-                    types.unit_keys.append(sql_key + col_type)
-            
-            self.ingest_table_helper(types, foreign_query)
-
-            # skip insert if table is empty
-            if not all(v in ([], [""], [None]) for v in tableData.values()): 
-                col_names = ', '.join(types.properties.keys())
-                placeholders = ', '.join('?' * len(types.properties))
-
-                str_query = "INSERT INTO "
-                if self.runTable:
-                    run_id = self.cur.execute("SELECT run_id FROM runTable ORDER BY run_id DESC LIMIT 1;").fetchone()[0]
-                    str_query += "{} (run_id, {}) VALUES ({}, {});".format(str(types.name), col_names, run_id, placeholders)
-                else:
-                    str_query += "{} ({}) VALUES ({});".format(str(types.name), col_names, placeholders)
-                if isVerbose:
-                    print(str_query)
-                
-                rows = zip(*types.properties.values())
-                try:
-                    self.cur.executemany(str_query,rows)
-                except sqlite3.Error as e:
-                    self.con.rollback()
-                    raise sqlite3.Error(e)
-                
-            self.types = types # This will only copy the last table from artifacts (collections input)
-
-        dsi_units_data = self.cur.execute("PRAGMA table_info(dsi_units)").fetchall()
-        if len(dsi_units_data) == 3 and dsi_units_data[1][1] == "column": # old dsi_units table exists
-            self.cur.execute('ALTER TABLE dsi_units RENAME COLUMN column TO column_name;') # only committed in later try/catch clause
-            
-        if "dsi_units" in artifacts.keys():
-            create_query = "CREATE TABLE IF NOT EXISTS dsi_units (table_name TEXT, column_name TEXT, unit TEXT)"
-            self.cur.execute(create_query)
-            units_data = artifacts["dsi_units"]
-            for table_val, col_val, unit_val in zip(units_data["table_name"], units_data["column_name"], units_data["unit"]):
-                unit_result = self.cur.execute("""SELECT unit FROM dsi_units WHERE 
-                                                table_name = ? AND column_name = ?;""", [table_val, col_val]).fetchone()
-                if unit_result and unit_result[0] != unit_val: #checks if unit for same table and col exists in db and if units match
-                    self.con.rollback()
-                    raise TypeError(f"Cannot ingest different units for the column {col_val} in {table_val}")
-                elif not unit_result:
-                    try:
-                        self.cur.execute("INSERT INTO dsi_units VALUES (?, ?, ?)", [table_val, col_val, unit_val])
-                    except sqlite3.Error as e:
-                        self.con.rollback()
-                        raise sqlite3.Error(e)
-        
-        try:
+        if self.con.in_transaction:
             self.con.commit()
-        except Exception as e:
+        self.cur.execute("BEGIN")
+
+        try:
+            #there are tables in db, only dsi_relations to be ingested
+            if self.list(True) is not None and list(artifacts.keys()) == ["dsi_relations"]:
+                def stored_table(t): return None if t is None else t.replace(' ', '_').replace('-', '_')
+                def stored_col(c):   return None if c is None else c.replace('-', '_')
+                rel = artifacts["dsi_relations"]
+                rel["primary_key"] = [(stored_table(t), stored_col(c)) for t, c in rel["primary_key"]]
+                rel["foreign_key"] = [(stored_table(t), stored_col(c)) for t, c in rel["foreign_key"]]
+                pk_list = rel["primary_key"]
+                fk_list = rel["foreign_key"]
+                pk_tables = set(t[0] for t in pk_list)
+                fk_tables = set(t[0] for t in fk_list if t[0] is not None)
+                all_schema_tables = pk_tables.union(fk_tables)
+                db_tables = [t for t in self.list(True) if t != "dsi_units"]
+                # check if tables from dsi_relations are all in the db
+                if all_schema_tables.issubset(set(db_tables)):
+                    for table in all_schema_tables:
+                        pk_cols = list({v for k, v in pk_list if k == table})
+                        fk_dict = {fks[1]: pks for pks, fks, in zip(pk_list, fk_list) if fks[0] == table}
+                        
+                        #1. create new table using existing table's columns but with new relations
+                            # use consistent naming scheme. ex: table1 --> table1_dsi_temmp
+                        sql_table = self.sqlite_compatible_name(table)
+                        sql_temp = self.sqlite_compatible_name(f"{table}_dsi_temp")
+                        create_stmt = f"CREATE TABLE {sql_temp} ("
+                        table_info = self.cur.execute(f"PRAGMA table_info({sql_table});").fetchall()
+                        for col in table_info:
+                            sql_col = self.sqlite_compatible_name(col[1])
+                            if col[1] in pk_cols:
+                                create_stmt += f"{sql_col} {col[2]} PRIMARY KEY, "
+                            else:
+                                create_stmt += f"{sql_col} {col[2]}, "
+                        if fk_dict:
+                            fk_stmt = ""
+                            for k, v in fk_dict.items():
+                                if k not in [c[1] for c in table_info]:
+                                    raise ValueError(f"Input schema references a nonexistent column, {k}, in the foreign_key section of {table}")
+                                fk_stmt += (f"FOREIGN KEY ({self.sqlite_compatible_name(k)}) "
+                                            f"REFERENCES {self.sqlite_compatible_name(v[0])}({self.sqlite_compatible_name(v[1])}), ")
+                            create_stmt += fk_stmt
+                        create_stmt = create_stmt[:-2] + ");"
+
+                        #2. move all data from existing to new table
+                        self.cur.execute(create_stmt)
+                        self.cur.execute(f"INSERT INTO {sql_temp} SELECT * FROM {sql_table};")
+                    
+                    # check if other non-schema tables have constraints -- if yes, make temp table, move data, and drop old table with schema tables
+                    other_tables = list(set(db_tables) - all_schema_tables)
+                    for table in other_tables:
+                        sql_table = self.sqlite_compatible_name(table)
+                        sql_temp = self.sqlite_compatible_name(f"{table}_dsi_temp")
+                        table_info = self.cur.execute(f"PRAGMA table_info({sql_table});").fetchall()
+                        if any(col[5] > 0 for col in table_info) or \
+                            len(self.cur.execute(f"PRAGMA foreign_key_list({sql_table});").fetchall()) > 0:
+                            create_stmt = f"CREATE TABLE {sql_temp} ("
+                            create_stmt += ", ".join(f"{self.sqlite_compatible_name(col[1])} {col[2]}" for col in table_info)
+                            create_stmt += ");"
+                            self.cur.execute(create_stmt)
+                            self.cur.execute(f"INSERT INTO {sql_temp} SELECT * FROM {sql_table};")
+                            all_schema_tables.add(table)
+
+                    # reaching here means no errors with new schema --- SQLITE doesn't care about order of tables deleted
+                    # drop all tables in schema and rename temp tables to original names
+                    for table in all_schema_tables:
+                        self.cur.execute(f'DROP TABLE IF EXISTS {self.sqlite_compatible_name(table)};')
+                        self.cur.execute(f"ALTER TABLE {self.sqlite_compatible_name(f'{table}_dsi_temp')} "
+                                        f"RENAME TO {self.sqlite_compatible_name(table)};")
+                    
+                    self.con.commit()
+                    return # early return so dont make any other changes to db
+                else:
+                    raise ValueError("Complex schemas can only be ingested after all referenced data tables are loaded.")
+                
+            if self.runTable and artifacts:
+                runTable_create = "CREATE TABLE IF NOT EXISTS runTable (run_id INTEGER PRIMARY KEY AUTOINCREMENT, run_timestamp TEXT UNIQUE);"
+                self.cur.execute(runTable_create)
+
+                timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                runTable_insert = f"INSERT INTO runTable (run_timestamp) VALUES ('{timestamp}');"
+                self.cur.execute(runTable_insert)
+
+            for tableName, tableData in artifacts.items():
+                if tableName == "dsi_relations" or tableName == "dsi_units":
+                    continue
+
+                types = self.DataType()
+                types.properties = {}
+                types.unit_keys = []
+
+                types.name = self._sql_table_name(tableName)
+
+                foreign_query = ""
+                for key in tableData:
+                    sql_key = key.replace('-', '_')
+                    sql_key = self.sqlite_compatible_name(re.sub(r'[\r\n]+', ' ', sql_key))
+                    comboTuple = (tableName, key)
+                    dsi_name = "dsi_relations"
+                    if dsi_name in artifacts.keys() and comboTuple in artifacts[dsi_name]["foreign_key"]:
+                        foreignIndex = artifacts[dsi_name]["foreign_key"].index(comboTuple)
+                        primaryTuple = artifacts[dsi_name]['primary_key'][foreignIndex]
+                        primary_table = self._sql_table_name(primaryTuple[0])
+                        primary_col = self.sqlite_compatible_name(re.sub(r'[\r\n]+', ' ', primaryTuple[1].replace('-', '_')))
+                        foreign_query += f", FOREIGN KEY ({sql_key}) REFERENCES {primary_table} ({primary_col})"
+                    
+                    col_type, col_list = self.sql_type(tableData[key])
+                    types.properties[sql_key] = col_list
+
+                    if dsi_name in artifacts.keys() and comboTuple in artifacts[dsi_name]["primary_key"]:
+                        types.unit_keys.append(sql_key + col_type + " PRIMARY KEY")
+                    else:
+                        types.unit_keys.append(sql_key + col_type)
+                
+                self.ingest_table_helper(types, foreign_query)
+
+                # skip insert if table is empty
+                if not all(v in ([], [""], [None]) for v in tableData.values()): 
+                    col_names = ', '.join(types.properties.keys())
+                    placeholders = ', '.join('?' * len(types.properties))
+
+                    str_query = "INSERT INTO "
+                    if self.runTable:
+                        run_id = self.cur.execute("SELECT run_id FROM runTable ORDER BY run_id DESC LIMIT 1;").fetchone()[0]
+                        str_query += "{} (run_id, {}) VALUES ({}, {});".format(str(types.name), col_names, run_id, placeholders)
+                    else:
+                        str_query += "{} ({}) VALUES ({});".format(str(types.name), col_names, placeholders)
+                    if isVerbose:
+                        print(str_query)
+                    
+                    rows = zip(*types.properties.values())
+                    self.cur.executemany(str_query,rows)
+                    
+                self.types = types # This will only copy the last table from artifacts (collections input)
+
+            dsi_units_data = self.cur.execute("PRAGMA table_info(dsi_units)").fetchall()
+            if len(dsi_units_data) == 3 and dsi_units_data[1][1] == "column": # old dsi_units table exists
+                self.cur.execute('ALTER TABLE dsi_units RENAME COLUMN column TO column_name;') # only committed in later try/catch clause
+                
+            if "dsi_units" in artifacts.keys():
+                create_query = "CREATE TABLE IF NOT EXISTS dsi_units (table_name TEXT, column_name TEXT, unit TEXT)"
+                self.cur.execute(create_query)
+                units_data = artifacts["dsi_units"]
+                for table_val, col_val, unit_val in zip(units_data["table_name"], units_data["column_name"], units_data["unit"]):
+                    unit_result = self.cur.execute("""SELECT unit FROM dsi_units WHERE 
+                                                    table_name = ? AND column_name = ?;""", [table_val, col_val]).fetchone()
+                    if unit_result and unit_result[0] != unit_val: #checks if unit for same table and col exists in db and if units match
+                        raise TypeError(f"Cannot ingest different units for the column {col_val} in {table_val}")
+                    elif not unit_result:
+                        self.cur.execute("INSERT INTO dsi_units VALUES (?, ?, ?)", [table_val, col_val, unit_val])
+            
+            self.con.commit()
+        except Exception:
             self.con.rollback()
-            raise sqlite3.Error(e)
+            raise
 
 
 
@@ -427,7 +412,7 @@ class Sqlite(Filesystem):
             - If `dict_return` is False: returns a DataFrame
             - If `dict_return` is True: returns an OrderedDict
         """
-        return self.query_artifacts(query=f'SELECT * FROM {self.sqlite_compatible_name(table_name)}', dict_return=dict_return)
+        return self.query_artifacts(query=f'SELECT * FROM {self._sql_table_name(table_name)}', dict_return=dict_return)
 
 
 
@@ -480,20 +465,21 @@ class Sqlite(Filesystem):
         tableList = self.cur.execute("SELECT name FROM sqlite_master WHERE type ='table';").fetchall()
         pkList = []
         for item in tableList:
-            tableName = self.sqlite_compatible_name(item[0])
+            tableName = item[0]
+            sql_table_name = self.sqlite_compatible_name(item[0])
             if tableName == "sqlite_sequence":
                 continue
 
-            tableInfo = self.cur.execute(f"PRAGMA table_info({tableName});").fetchall()
+            tableInfo = self.cur.execute(f"PRAGMA table_info({sql_table_name});").fetchall()
             colDict = OrderedDict()
             for colInfo in tableInfo:
-                col_name = self.sqlite_compatible_name(colInfo[1])
+                col_name = colInfo[1]
                 colDict[col_name] = []
                 if colInfo[5] == 1:
                     pkList.append((tableName, col_name))
 
             if not only_units_relations:
-                data = self.cur.execute(f"SELECT * FROM {tableName};").fetchall()
+                data = self.cur.execute(f"SELECT * FROM {sql_table_name};").fetchall()
                 for row in data:
                     for colName, val in zip(colDict.keys(), row):
                         if val == "NULL":
@@ -502,11 +488,11 @@ class Sqlite(Filesystem):
                             colDict[colName].append(val)
                 artifact[tableName] = colDict
 
-            fkData = self.cur.execute(f"PRAGMA foreign_key_list({tableName});").fetchall()
+            fkData = self.cur.execute(f"PRAGMA foreign_key_list({sql_table_name});").fetchall()
             for row in fkData:
-                curr_pk = (self.sqlite_compatible_name(row[2]), self.sqlite_compatible_name(row[4]))
+                curr_pk = (row[2], row[4])
                 artifact["dsi_relations"]["primary_key"].append(curr_pk)
-                artifact["dsi_relations"]["foreign_key"].append((self.sqlite_compatible_name(tableName), self.sqlite_compatible_name(row[3])))
+                artifact["dsi_relations"]["foreign_key"].append((tableName, row[3]))
                 if curr_pk in pkList:
                     pkList.remove(curr_pk)
 
@@ -688,26 +674,22 @@ class Sqlite(Filesystem):
                 - If row=False: 'cell'
         """
         tableList = self.cur.execute("SELECT name FROM sqlite_master WHERE type ='table';").fetchall()
-        tableList = [self.sqlite_compatible_name(table[0]) for table in tableList if table[0] != "sqlite_sequence"]
+        tableList = [table[0] for table in tableList if table[0] != "sqlite_sequence"]
 
         query_list = []
         for table in tableList:
-            colList = self.cur.execute(f"PRAGMA table_info({table});").fetchall()
+            sql_table = self.sqlite_compatible_name(table)
+            colList = self.cur.execute(f"PRAGMA table_info({sql_table});").fetchall()
             all_cols = [column[1] for column in colList]
             row_list = []
             for col in colList:
-                col_name = self.sqlite_compatible_name(col[1])
-                middle= None
-                if row:
-                    middle = f'"{all_cols}", *'
-                else:
-                    middle = f"'{col_name}', {col_name}"
-                query = f"SELECT '{table}', (SELECT COUNT(*) FROM {table} AS t2 WHERE t2.rowid <= t1.rowid) AS row_num, {middle} FROM {table} AS t1 WHERE "
+                col_name = col[1]
+                sql_col = self.sqlite_compatible_name(col_name)
+                middle = f'"{all_cols}", *' if row else f"'{col_name}', {sql_col}"
+                query = (f"SELECT '{table}', (SELECT COUNT(*) FROM {sql_table} AS t2 WHERE t2.rowid <= t1.rowid) AS row_num, "
+                         f"{middle} FROM {sql_table} AS t1 WHERE ")
                 # query = f"SELECT '{table}', rowid, {middle} FROM {table} WHERE "
-                if isinstance(query_object, str):
-                    query += f"{col_name} LIKE ?" 
-                else:
-                    query += f"CAST({col_name} AS TEXT) LIKE ?" 
+                query += f"{sql_col} LIKE ?" if isinstance(query_object, str) else f"CAST({sql_col} AS TEXT) LIKE ?"
                 row_list.append(query)
 
             table_row_query = " UNION ".join(row_list) + ";"
@@ -725,7 +707,8 @@ class Sqlite(Filesystem):
                 val.value = value_row[3]
                 val.type = "cell"
                 if row:
-                    val.c_name = [c[1] for c in self.cur.execute(f"PRAGMA table_info({val.t_name});").fetchall()]
+                    val.c_name = [c[1] for c in self.cur.execute(
+                        f"PRAGMA table_info({self.sqlite_compatible_name(val.t_name)});").fetchall()]
                     val.value = list(value_row[3:])
                     val.type = "row"
                 value_obj_list.append(val)
@@ -760,13 +743,13 @@ class Sqlite(Filesystem):
         user_column = column_name
         column_name = self.sqlite_compatible_name(column_name)
         tableList = self.cur.execute("SELECT name FROM sqlite_master WHERE type ='table';").fetchall()
-        tableList = [self.sqlite_compatible_name(table[0]) for table in tableList if table[0] != "sqlite_sequence"]
+        tableList = [t[0] for t in tableList if t[0] != "sqlite_sequence"]
 
         all_tables = []
         col_list = []
         pragma_col_name = column_name[1:-1] if column_name[0] == '"' and column_name[-1] == '"' else column_name
         for table in tableList:
-            colData = self.cur.execute(f"PRAGMA table_info({table})").fetchall()
+            colData = self.cur.execute(f"PRAGMA table_info({self.sqlite_compatible_name(table)})").fetchall()
             columns = [row[1] for row in colData]
             if pragma_col_name in columns:
                 all_tables.append(table)
@@ -776,6 +759,7 @@ class Sqlite(Filesystem):
             if (user_column[0] == "'" and user_column[-1] == "'") or (user_column[0] == '"' and user_column[-1] == '"'):
                 print(f"WARNING: {user_column} is not a column in this database. Ensure the column is written first.")
             print(f"WARNING: '{user_column}' is not a column in this database. Ensure the column is written first.")
+            return
         old_relation = relation
         old_col_name = column_name
         if relation[0] == '(' and relation[-1] == ')':
@@ -790,8 +774,9 @@ class Sqlite(Filesystem):
                 relation = relation[1:-1]
             relation = f"LIKE '%{relation}%'"
 
-        row_id_select = f"(SELECT COUNT(*) FROM {all_tables[0]} AS t2 WHERE t2.rowid <= t1.rowid) AS row_num"
-        query = f"SELECT {row_id_select}, * FROM {all_tables[0]} as t1 WHERE {column_name} {relation}"
+        sql_first = self.sqlite_compatible_name(all_tables[0])
+        row_id_select = f"(SELECT COUNT(*) FROM {sql_first} AS t2 WHERE t2.rowid <= t1.rowid) AS row_num"
+        query = f"SELECT {row_id_select}, * FROM {sql_first} as t1 WHERE {column_name} {relation}"
         output_data = self.cur.execute(query).fetchall()
 
         if not output_data and len(all_tables) == 1:
@@ -802,7 +787,7 @@ class Sqlite(Filesystem):
             print("Use `dsi.query('SQL QUERY')` to retrieve the matching rows for a specific table")
             print(f"These are possible SQL queries based on the '{old_col_name}':")
             for tb in all_tables:
-                print(f" - SELECT * FROM {tb} WHERE {column_name} {relation}")
+                print(f" - SELECT * FROM {self.sqlite_compatible_name(tb)} WHERE {column_name} {relation}")
 
         return_list = []
         for row in output_data:
@@ -829,13 +814,14 @@ class Sqlite(Filesystem):
         tableList = self.cur.execute("SELECT name FROM sqlite_master WHERE type ='table';").fetchall()
         if not tableList:
             return None
-        tableList = [self.sqlite_compatible_name(table[0]) for table in tableList if table[0] != "sqlite_sequence"]
+        tableList = [table[0] for table in tableList if table[0] != "sqlite_sequence"]
         
         info_list = []
         for table in tableList:
-            colList = self.cur.execute(f"PRAGMA table_info({table});").fetchall()
+            sql_name = self.sqlite_compatible_name(table)
+            colList = self.cur.execute(f"PRAGMA table_info({sql_name});").fetchall()
             num_cols = len(colList)
-            num_rows = self.cur.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            num_rows = self.cur.execute(f"SELECT COUNT(*) FROM {sql_name}").fetchone()[0]
             info_list.append((table, num_cols, num_rows))
         
         if collection:
@@ -877,13 +863,13 @@ class Sqlite(Filesystem):
 
             If None (default), all columns are displayed.
         """
-        table_name = self.sqlite_compatible_name(table_name.replace(' ', '_'))
+        table_name = self._sql_table_name(table_name)
         if len(self.cur.execute(f"PRAGMA table_info({table_name})").fetchall()) == 0:
             raise ValueError(f"'{table_name}' does not exist in this SQLite database")
         if display_cols is None:
             df = pd.read_sql_query(f"SELECT * FROM {table_name} LIMIT {num_rows};", self.con) 
         else:
-            sql_list = ", ".join(display_cols)
+            sql_list = ", ".join(self.sqlite_compatible_name(c.replace('-', '_')) for c in display_cols)
             try:
                 df = pd.read_sql_query(f"SELECT {sql_list} FROM {table_name} LIMIT {num_rows};", self.con)
             except Exception:
@@ -906,19 +892,18 @@ class Sqlite(Filesystem):
         """
         if table_name is None:
             tableList = self.cur.execute("SELECT name FROM sqlite_master WHERE type ='table' AND name != 'sqlite_sequence';").fetchall()
-            tableList = [self.sqlite_compatible_name(table[0]) for table in tableList]
+            tableList = [table[0] for table in tableList]
 
-            summary_list = []
+            summary_list = [tableList]
             for table in tableList:
-                headers, rows = self.summary_helper(table)
+                headers, rows = self.summary_helper(self.sqlite_compatible_name(table))
                 summary_list.append(pd.DataFrame(rows, columns=headers, dtype=object))
-            summary_list.insert(0, tableList)
             return summary_list
         else:
-            table_name = self.sqlite_compatible_name(table_name.replace(' ', '_'))
-            if len(self.cur.execute(f"PRAGMA table_info({table_name})").fetchall()) == 0:
+            sql_name = self._sql_table_name(table_name)
+            if len(self.cur.execute(f"PRAGMA table_info({sql_name})").fetchall()) == 0:
                 raise ValueError(f"'{table_name}' does not exist in this SQLite database")
-            headers, rows = self.summary_helper(table_name)
+            headers, rows = self.summary_helper(sql_name)
             return pd.DataFrame(rows, columns=headers, dtype=object)
 
 
@@ -999,23 +984,23 @@ class Sqlite(Filesystem):
 
             for name, data in zip(table_name, collection):
                 temp_data[name] = OrderedDict(data.to_dict(orient='list'))
-        
+
         elif isinstance(table_name, str) and isinstance(collection, pd.DataFrame):
             temp_data[table_name] = OrderedDict(collection.to_dict(orient='list'))
-
-            if len(self.cur.execute(f"PRAGMA table_info({table_name})").fetchall()) > 0:
+            sql_name = self._sql_table_name(table_name)
+            if len(self.cur.execute(f"PRAGMA table_info({sql_name})").fetchall()) > 0:
                 relations = OrderedDict([('primary_key', []), ('foreign_key', [])])
-                tableInfo = self.cur.execute(f"PRAGMA table_info({table_name});").fetchall()
+                tableInfo = self.cur.execute(f"PRAGMA table_info({sql_name});").fetchall()
                 for colInfo in tableInfo:
                     if colInfo[5] == 1:
                         relations["primary_key"].append((table_name, colInfo[1]))
                         relations["foreign_key"].append((None, None))
-                
-                fkData = self.cur.execute(f"PRAGMA foreign_key_list({table_name});").fetchall()
+
+                fkData = self.cur.execute(f"PRAGMA foreign_key_list({sql_name});").fetchall()
                 for row in fkData:
                     relations["primary_key"].append((row[2], row[4]))
                     relations["foreign_key"].append((table_name, row[3]))
-                
+
                 if len(relations["primary_key"]) > 0:
                     temp_data["dsi_relations"] = relations
 
@@ -1034,14 +1019,13 @@ class Sqlite(Filesystem):
                     if len(new_data) != len(set(new_data)):
                         raise ValueError(f"{name}'s primary key column, {result}, must have unique data")
                     
-                    rows = self.cur.execute(f"SELECT {result} FROM {name}").fetchall()
+                    rows = self.cur.execute(f"SELECT {self.sqlite_compatible_name(result)} FROM {self._sql_table_name(name)}").fetchall()
                     old_data = [row[0] for row in rows]
                     if old_data != new_data:
                         print(f"WARNING: The data in {name}'s primary key column was edited which could reorder rows in the table.")
         
         for name in temp_data.keys():
-            temp_name = name[1:-1] if name[0] == '"' and name[-1] == '"' else name
-            self.cur.execute(f'DROP TABLE IF EXISTS "{temp_name}";')
+            self.cur.execute(f"DROP TABLE IF EXISTS {self._sql_table_name(name)};")
             self.con.commit()
         
         temp_runTable_bool = self.runTable
