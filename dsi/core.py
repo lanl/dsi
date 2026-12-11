@@ -182,8 +182,10 @@ class Terminal:
         start = datetime.now(UTC)
         root, ext = os.path.splitext(filename)
         timestamp = datetime.now(UTC).strftime("%Y_%m_%d_%H_%M_%S")
-        shutil.copyfile(filename, f"{root}.backup_{timestamp}{ext}")
+        backup_file = f"{root}.backup_{timestamp}{ext}"
+        shutil.copyfile(filename, backup_file)
         self._log('info', f'   Backup file creation runtime: {datetime.now(UTC) - start}')
+        return backup_file
 
 
 
@@ -309,10 +311,8 @@ class Terminal:
     def unload_backend(self):
         if self.loaded_backend is None:
             raise RuntimeError("No loaded backend to unload")
-        name = self.loaded_backend.__class__.__name__
         self.loaded_backend.close()
         self.loaded_backend = None
-        print(f"{name} backend unloaded successfully.")
 
 
 
@@ -488,14 +488,15 @@ class Terminal:
                 self._log('error', "Input 'collection' must be either a single DataFrame or a list of DataFrames")
                 raise RuntimeError("Input 'collection' must be either a single DataFrame or a list of DataFrames")
 
-            if backup:
-                self._backup_db(backend)
-
+            backup_file = self._backup_db(backend) if backup else None
             try:
                 backend.overwrite_table(table_name, collection)
             except Exception as e:
                 self._log('error', f"overwrite_table() error: {e!s}")
+                if backup_file:
+                    e.add_note(f"A backup of the backend was created before the failed update: {backup_file}")
                 raise
+        return backup_file
 
 
 
@@ -729,6 +730,7 @@ class Terminal:
             return False
 
 
+    ## Deprecating soon -- backend function still exists, but is within query_artifacts now
     def find_table(self, query_object):
         """
         Find all tables whose name matches `query_object` in the first loaded backend.
