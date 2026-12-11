@@ -913,9 +913,9 @@ class DuckDB(Filesystem):
 
 
 
-    def num_tables(self):
+    def num_tables(self, **kwargs):
         """
-            Prints number of tables in this backend
+            Prints and returns the number of tables in this backend
         """
         table_count = self.cur.execute("""
                                        SELECT COUNT(*) 
@@ -926,7 +926,7 @@ class DuckDB(Filesystem):
             print(f"Database now has {table_count} tables")
         else:
             print(f"Database now has {table_count} table")
-
+        return table_count
 
 
     def display(self, table_name, num_rows = 25, display_cols = None):

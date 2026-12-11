@@ -617,11 +617,11 @@ class NDP(Webserver):
     def num_tables(self, **kwargs):
         """
         Prints the number of tables currently loaded OR returns number of datasets (rows in the datasets table).
-        
+
         NDP backend has 2 main tables:
             - datasets: Dataset metadata. Each row is a different dataset retrieved from NDP
             - resources: Combined resources from all datasets
-        
+
         Returns
         -------
         - If kwargs is empty: None
@@ -661,6 +661,7 @@ class NDP(Webserver):
             table_count += 1
         
         print(f"Database now has {table_count} tables")
+        return table_count
 
 
     def get_table(self, table_name, dict_return=False):

@@ -849,15 +849,16 @@ class Sqlite(Filesystem):
 
 
 
-    def num_tables(self):
+    def num_tables(self, **kwargs):
         """
-        Prints number of tables in this backend
+        Prints and returns the number of tables in this backend
         """
         table_count = self.cur.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchone()
         if table_count[0] != 1:
             print(f"Database now has {table_count[0]} tables")
         else:
             print(f"Database now has {table_count[0]} table")
+        return table_count[0]
 
 
 

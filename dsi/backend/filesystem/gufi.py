@@ -156,7 +156,7 @@ class Gufi(Filesystem):
     def list(self):
         raise NotImplementedError("Cannot list tables with the GUFI backend")
 
-    def num_tables(self):
+    def num_tables(self, **kwargs):
         raise NotImplementedError("Cannot count tables with the GUFI backend")
 
     def display(self):

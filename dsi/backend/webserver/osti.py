@@ -486,9 +486,9 @@ class OSTI(Webserver):
     # ----------------------------------------------------------------------
     # Terminal Methods
     # ----------------------------------------------------------------------
-    def num_tables(self):
+    def num_tables(self, **kwargs):
         """
-        Prints the number of tables in this backend.
+        Prints and returns the number of tables in this backend.
         """
         table_count = len(self._cache)
 
@@ -496,6 +496,7 @@ class OSTI(Webserver):
             print(f"Database now has {table_count} tables")
         else:
             print(f"Database now has {table_count} table")
+        return table_count
     
 
     def get_table(self, table_name="records", dict_return=False):
