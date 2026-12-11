@@ -7,10 +7,9 @@ import logging
 import importlib.util
 from contextlib import redirect_stdout
 import io
-import math
 import ast
-from datetime import datetime
 import inspect
+import re
 from concurrent.futures import ThreadPoolExecutor
 
 import warnings
@@ -23,7 +22,6 @@ logger = logging.getLogger(__name__)
 
 TEMP_DB = ".temp_dsi.db"
 BACKEND_EXTENSIONS = {"sqlite": (".db", ".sqlite", ".sqlite3"), "duckdb": (".db", ".duckdb")}
-
 WEBSERVER_BACKENDS = {
     "NDP":      "Read-only data catalog backend for discovering and querying NDP (CKAN-based) open data resources.",
     "OSTI":     "Read-only data catalog backend for discovering and querying OSTI (REST-based) open data resources.",
@@ -32,7 +30,6 @@ WEBSERVER_BACKENDS = {
     "Oceans11": "Read-only data catalog backend for discovering and querying Oceans11 (DSI-based) open data resources.",
     "Zenodo":   "Read-only metadata backend for discovering and querying public Zenodo records.",
 }
-
 DATA_SOURCE_KWARGS = {"filename", "filenames", "folder_path", "git_repo_path", "collection"}
 READER_ALIASES = {
     "dublincoredatacard": "DublinCore_Datacard",
@@ -285,12 +282,70 @@ class DSI:
         print()
 
 
+
     def _discard_pending(self):
         """Drop everything read but not yet ingested, including a pending complex schema."""
         self.t.active_metadata = OrderedDict()
         self.schema_read = False
         self.schema_tables = set()
         self.loaded_tables = set()
+
+
+
+    def _register_custom_plugin(self, mod_type, path, method, source, table_name, kwargs):
+        """
+        Register the custom Reader/Writer class in the Python file `path` and return (class_name, init_kwargs).
+
+        `mod_type` : 'reader' or 'writer'
+        `path` : path to the Python file with the custom class
+        `method` : the method the class must define besides __init__ ('add_rows' for readers, 'get_rows' for writers)
+        `source` : value passed to any __init__ parameter whose name contains file/folder/path
+        `table_name` : value passed to any __init__ parameter whose name contains table
+        `kwargs` : the user's extra kwargs, checked for clashes with the filled-in parameters
+        """
+        label = "read()" if mod_type == "reader" else "write()"
+        kind = mod_type.capitalize()
+
+        if not os.path.exists(path):
+            raise RuntimeError(f"{label} ERROR: `{mod_type}_name` must be a valid filepath to the custom {kind}. Please check again.")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                parsed_data = ast.parse(f.read(), filename=path)
+        except Exception as e:
+            raise RuntimeError(f"{label} ERROR: Could not read the Python file with the custom {kind}.") from e
+
+        class_name = None
+        init_params = []
+        for node in parsed_data.body:
+            if isinstance(node, ast.ClassDef):
+                functions = {item.name: item.args for item in node.body if isinstance(item, ast.FunctionDef)}
+                if "__init__" in functions and method in functions:
+                    class_name = node.name
+                    init_args = functions["__init__"]
+                    init_params = [a.arg for a in init_args.args if a.arg != "self"] + [a.arg for a in init_args.kwonlyargs]
+                    break
+        if class_name is None:
+            raise RuntimeError(f"{label} ERROR: The custom {kind} must be a class with __init__() and {method}() methods.")
+
+        init_kwargs = {}
+        for param in init_params:
+            if any(h in param.lower() for h in ("file", "folder", "path")):
+                init_kwargs[param] = source
+            elif "table" in param.lower():
+                init_kwargs[param] = table_name
+
+        clash = set(init_kwargs) & set(kwargs)
+        if clash:
+            raise ValueError(f"{label} ERROR: Use the default arguments instead of passing {', '.join(sorted(clash))} for this custom {kind}")
+
+        try:
+            self.t.add_external_python_module(mod_type, class_name, path)
+        except Exception as e:
+            self.t._prefix_error(e, f'{label} ERROR')
+            raise
+        return class_name, init_kwargs
+
+
 
     # in future release, make data_sources and reader_name mandatory again
     def read(self, data_sources: str | list[str] | dict | pd.DataFrame | None = None, reader_name: str | None = None, table_name = None, **kwargs):
@@ -344,42 +399,9 @@ class DSI:
             raise ValueError("read() ERROR: Use the 'data_sources' argument to pass in an input file/folder/data object")
 
         if reader_name.endswith(".py"):
-            if not os.path.exists(reader_name):
-                raise RuntimeError("read() ERROR: `reader_name` must be a valid filepath to the custom Reader. Please check again.")
-
+            class_name, init_kwargs = self._register_custom_plugin('reader', reader_name, "add_rows", data_sources, table_name, kwargs)
             try:
-                with open(reader_name, "r", encoding="utf-8") as external_reader:
-                    parsed_data = ast.parse(external_reader.read(), filename=reader_name)
-            except Exception as e:
-                raise RuntimeError("read() ERROR: Could not read the Python file with the custom Reader.") from e
-
-            class_name = None
-            init_params = []
-            for node in parsed_data.body:
-                if isinstance(node, ast.ClassDef):
-                    functions = {item.name: item.args for item in node.body if isinstance(item, ast.FunctionDef)}
-                    if "__init__" in functions and "add_rows" in functions:
-                        class_name = node.name
-                        init_args = functions["__init__"]
-                        init_params = [a.arg for a in init_args.args if a.arg != "self"] + [a.arg for a in init_args.kwonlyargs]
-                        break
-            if class_name is None:
-                raise RuntimeError("read() ERROR: The custom Reader must be a class with __init__() and add_rows() methods.")
-
-            updated = {}
-            for param in init_params:
-                if any(f in param.lower() for f in ["file", "folder", "path"]):
-                    updated[param] = data_sources
-                elif "table" in param.lower():
-                    updated[param] = table_name
-
-            clash = set(updated) & set(kwargs)
-            if clash:
-                raise ValueError(f"read() ERROR: Use the 'data_sources'/'table_name' arguments instead of passing "
-                                 f"{', '.join(sorted(clash))} for this custom Reader")
-            try:
-                self.t.add_external_python_module('reader', class_name, reader_name)
-                self.t.load_reader(class_name, **updated, **kwargs)
+                self.t.load_reader(class_name, **init_kwargs, **kwargs)
             except Exception as e:
                 self.t._prefix_error(e, 'read() ERROR')
                 raise
@@ -437,14 +459,14 @@ class DSI:
                 raise
             self._discard_pending()
 
-        source = data_sources if isinstance(data_sources, (str, list)) else reader_name
-        msg = f"Loaded {source} into the tables: {', '.join(table_keys) or 'dsi_units'}"
-        if len(table_keys) == 1:
-            msg = msg.replace("the tables:", "the table:")
-        if self.schema_read:
-            remaining = self.schema_tables - self.loaded_tables
-            msg += f". Waiting on schema tables before ingesting: {', '.join(sorted(remaining))}"
-        logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
+        # source = data_sources if isinstance(data_sources, (str, list)) else reader_name
+        # msg = f"Loaded {source} into the tables: {', '.join(table_keys) or 'dsi_units'}"
+        # if len(table_keys) == 1:
+        #     msg = msg.replace("the tables:", "the table:")
+        # if self.schema_read:
+        #     remaining = self.schema_tables - self.loaded_tables
+        #     msg += f". Waiting on schema tables before ingesting: {', '.join(sorted(remaining))}"
+        # logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
 
 
 
@@ -500,14 +522,10 @@ class DSI:
         if isinstance(query_data, pd.DataFrame):
             if not collection:
                 print(f"Printing the result of the query: {statement}")
-                headers = query_data.columns.tolist()
                 clean_rows = query_data.astype(object).where(query_data.notna(), None).values.tolist()
-                self.t.table_print_helper(headers, clean_rows, len(clean_rows))
+                self.t.table_print_helper(query_data.columns.tolist(), clean_rows, len(clean_rows))
                 print()
             else:
-                msg = f"Storing the result of the query: {statement} as a collection"
-                logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
-    
                 if update:
                     table_name = query_data.attrs.get("table_name")
                     if table_name is None:
@@ -569,9 +587,8 @@ class DSI:
             # should realistically never run
             else:
                 raise ValueError("query() ERROR: Query returns incorrect DSI type")
-
         else:
-            raise TypeError(f"query() ERROR: Backend returned an unsupported type: {type(query_data)_}")
+            raise TypeError(f"query() ERROR: Backend returned an unsupported type: {type(query_data)}")
 
 
 
@@ -597,22 +614,20 @@ class DSI:
         `return`: If `table_name` does not exist in the backend, then nothing is returned or printed
         """
         if self.schema_read:
-            raise RuntimeError("ERROR: Cannot get a table of data until all associated data is loaded after a complex schema")
+            raise RuntimeError("get_table() ERROR: Cannot get a table of data until all associated data is loaded after a complex schema")
         if not self.t.valid_backend(self.main_backend_obj):
-            raise RuntimeError("ERROR: Cannot get a table of data from an empty backend. Please ensure there is data in it.")
+            raise RuntimeError("get_table() ERROR: Cannot get a table of data from an empty backend. Please ensure there is data in it.")
         if self.read_only_flag and update:
             backend_name = self.main_backend_obj.__class__.__name__
-            raise RuntimeError(f"{backend_name} is a read-only backend. Data cannot be updated.")
+            raise RuntimeError(f"get_table() ERROR: {backend_name} is a read-only backend. Data cannot be updated.")
         
-        output = None
         try:
             f = io.StringIO()
             with redirect_stdout(f):
                 df = self.t.get_table(table_name)
             output = f.getvalue()
         except Exception as e:
-            if e.args:
-                e.args = (f'get_table() ERROR: {str(e.args[0])}',) + e.args[1:]
+            self.t._prefix_error(e, 'get_table() ERROR')
             raise
 
         if df.empty:
@@ -620,24 +635,16 @@ class DSI:
             return df
         if not collection:
             print(f"Printing all data from the table: {table_name}")
-            headers = df.columns.tolist()
-            rows = df.values.tolist()
-            clean_rows = [
-                [None if isinstance(x, float) and math.isnan(x) else x for x in row]
-                for row in rows
-            ]
-            self.t.table_print_helper(headers, clean_rows, len(clean_rows))
+            clean_rows = df.astype(object).where(df.notna(), None).values.tolist()
+            self.t.table_print_helper(df.columns.tolist(), clean_rows, len(clean_rows))
             print()
         else:
-            msg = f"Storing all data for the table: {table_name} as a collection"
-            logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
-            
             if update:
                 df.insert(0, "dsi_table_name", table_name)
-
                 msg2 = "Note: Includes 'dsi_table_name' column for dsi.update(); DO NOT modify. Drop if not updating data."
                 logger.log(logging.INFO, msg2) if self.silence_messages else print(msg2)
             return df
+
 
 
     # DEPRECATED SOON
@@ -826,32 +833,30 @@ class DSI:
         """
         if self.read_only_flag:
             backend_name = self.main_backend_obj.__class__.__name__
-            raise RuntimeError(f"{backend_name} is a read-only backend. Data cannot be updated.")
+            raise RuntimeError(f"update() ERROR: {backend_name} is a read-only backend. Data cannot be updated.")
         
         if self.schema_read:
-            raise RuntimeError("ERROR: Cannot update() until all associated data is loaded after a complex schema")
+            raise RuntimeError("update() ERROR: Cannot update() until all associated data is loaded after a complex schema")
         if not self.t.valid_backend(self.main_backend_obj):
-            raise RuntimeError("ERROR: Cannot update() an empty backend. Please ensure there is data in it.")
-        msg = "Updating the active backend with the input collection of data"
-        logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
+            raise RuntimeError("update() ERROR: Cannot update() an empty backend. Please ensure there is data in it.")
 
         if not isinstance(collection, pd.DataFrame):
-            raise TypeError("ERROR: update() expects a single DataFrame from find(), search(), query(), or get_table()")
-        elif 'dsi_table_name' not in collection.columns:
+            raise TypeError("update() ERROR: Input must be a single DataFrame from query() or get_table()")
+        if 'dsi_table_name' not in collection.columns:
             raise RuntimeError("update() ERROR: The 'dsi_table_name' column was not found. Ensure you set 'update'=True in the function that returned this collection")
-        elif 'dsi_table_name' in collection.columns:
-            if len(collection) == 0:
-                raise RuntimeError("update() ERROR: Cannot overwrite a table without any data.")
-            t_col = collection['dsi_table_name']
-            if not t_col.map(lambda x: isinstance(x, str)).all():
-                raise RuntimeError("update() ERROR: The 'dsi_table_name' column must be all strings. Extra rows must be empty.")
-            if t_col.replace('', pd.NA).dropna().nunique() > 1:
-                raise RuntimeError("update() ERROR: 'dsi_table_name' column must contain unchanged table name. Extra rows must be empty strings.")
-        
-        table_name = collection['dsi_table_name'].iloc[0]
-        actual_df = None
-        if table_name.lower() in self.t.dsi_tables:
-            raise RuntimeError(f"update() ERROR: '{table_name}' is a DSI-read-only table. Cannot update it.")
+        if len(collection) == 0:
+            raise RuntimeError("update() ERROR: Cannot overwrite a table without any data.")
+        t_col = collection['dsi_table_name']
+        if not t_col.map(lambda x: isinstance(x, str)).all():
+            raise RuntimeError("update() ERROR: The 'dsi_table_name' column must be all strings. Extra rows must be empty.")
+        names = t_col[t_col != ''].unique()
+        if len(names) != 1:
+            raise RuntimeError("update() ERROR: 'dsi_table_name' column must contain unchanged table name. Extra rows must be empty strings.")
+
+        table_name = names[0]
+        if table_name not in self.t.list(True):
+            raise RuntimeError(f"update() ERROR: Cannot update the table '{table_name}' as it does not exist in the active backend.")
+
         if 'dsi_row_index' in collection.columns:
             table_df = collection.copy()
 
@@ -865,20 +870,16 @@ class DSI:
             if numeric_rows != sorted(numeric_rows) or len(numeric_rows) != len(set(numeric_rows)):
                 raise RuntimeError("update() ERROR: 'dsi_row_index' must be unchanged and in increasing order.")
 
-            row_num_list = numeric_rows
-            table_df = table_df.drop(columns='dsi_table_name')
-            table_df = table_df.drop(columns='dsi_row_index')
+            table_df = table_df.drop(columns=['dsi_table_name', 'dsi_row_index'])
 
-            fnull = open(os.devnull, 'w')
-            with redirect_stdout(fnull):
+            with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
                 actual_df = self.t.get_table(table_name)
-            if actual_df.empty: # dont update if this table doesn't exist
-                print(f"WARNING: Cannot update the table '{table_name}' as it does not exist in the active backend.\n")
-                return
-            
-            if len(row_num_list) > len(actual_df) or any(ind > len(actual_df) for ind in row_num_list):
+            if actual_df.empty: # dont update if this table doesn't have data
+                raise RuntimeError(f"update() ERROR: Cannot update rows of '{table_name}' as it has no data.")
+
+            if any(ind < 1 or ind > len(actual_df) for ind in numeric_rows):
                 raise RuntimeError("update() ERROR: 'dsi_row_index' was modified. When adding new rows, values for 'dsi_row_index' must be empty.")
-            
+
             # currently prevents users from dropping columns from the original table
             if not set(actual_df.columns).issubset(set(table_df.columns)):
                 raise RuntimeError(f"update() ERROR: {table_name}'s edited data must contain all columns from the original table")
@@ -887,34 +888,30 @@ class DSI:
                 for col in new_cols:
                     actual_df[col] = None
                 actual_df = actual_df[table_df.columns]
-            
+
             for col in actual_df.columns:
                 common_dtype = np.result_type(actual_df[col].to_numpy().dtype, table_df[col].to_numpy().dtype)
                 actual_df[col] = actual_df[col].astype(common_dtype)
                 table_df[col] = table_df[col].astype(common_dtype)
-            
-            id_list = [x - 1 for x in row_num_list] # IF ROW NUMBERS ARE 1-INDEXED NOT 0-INDEXED
-            table_df_max_len = table_df.iloc[:len(id_list)]
-            actual_df.loc[id_list] = table_df_max_len.values
-            if len(table_df) > len(id_list):
-                extra_rows = table_df.iloc[len(id_list):]
+
+            has_index = (collection['dsi_row_index'] != '').to_numpy()
+            id_list = [x - 1 for x in numeric_rows] # row numbers are 1-indexed
+            actual_df.loc[id_list] = table_df[has_index].values
+            extra_rows = table_df[~has_index]
+            if not extra_rows.empty:
                 actual_df = pd.concat([actual_df, extra_rows], ignore_index=True)
         else:
             collection = collection.drop(columns='dsi_table_name')
             actual_df = collection.copy()
-        
+
         try:
-            if backup:
-                extension = self.database_name.rfind('.')
-                timestamp = datetime.now().strftime("%Y_%m_%d_%H_%M_%S")
-                backup_file = self.database_name[:extension] + f".backup_{timestamp}" + self.database_name[extension:]
-                msg = f"Created backup '{backup_file}' before updating the data."
-                logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
-            self.t.overwrite_table(table_name, actual_df, backup)
+            backup_file = self.t.overwrite_table(table_name, actual_df, backup)
         except Exception as e:
-            if e.args:
-                e.args = (f'update() ERROR: {str(e.args[0])}',) + e.args[1:]
+            self.t._prefix_error(e, 'update() ERROR')
             raise
+        if backup_file:
+            msg = f"Created backup '{backup_file}' before updating the data."
+            logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
 
 
 
@@ -925,63 +922,55 @@ class DSI:
         DSI instance will now use that new backend as the base for all functions. 
         """
         if self.schema_read:
-            raise RuntimeError("ERROR: Cannot process() until all associated data is loaded after a complex schema")
+            raise RuntimeError("process() ERROR: Cannot process() until all associated data is loaded after a complex schema")
         if not self.t.valid_backend(self.main_backend_obj):
-            raise RuntimeError("ERROR: Cannot process() data from an empty backend. Please ensure there is data in it.")
-        
+            raise RuntimeError("process() ERROR: Cannot process() data from an empty backend. Please ensure there is data in it.")
+        if backend_name.lower() not in BACKEND_EXTENSIONS:
+            raise RuntimeError("Please check the 'backend_name' argument as it is not supported by DSI\n"
+                               "Eligible backend_names are: Sqlite, DuckDB")
+        if os.path.splitext(filename)[1].lower() not in BACKEND_EXTENSIONS[backend_name.lower()]:
+            filename += ".db"
+        if self.database_name is not None and os.path.exists(filename) and os.path.samefile(filename, self.database_name):
+            raise RuntimeError(f"process() ERROR: Cannot overwrite '{filename}' as it is the active backend's file.")
+        if os.path.exists(filename):
+            os.remove(filename)
+
         try:
             self.t.process()
         except Exception as e:
-            if e.args:
-                e.args = (f'process() ERROR: {str(e.args[0])}',) + e.args[1:]
+            self.t._prefix_error(e, 'process() ERROR')
             raise
 
-        old_backend_data = self.t.active_metadata
-
-        self.u = Terminal()
-        self.u.user_wrapper = True
-        self.u.active_metadata = old_backend_data
-
-        correct_backend = True
-        try:
-            if os.path.exists(filename):
-                os.remove(filename)
-            fnull = open(os.devnull, 'w')
-            with redirect_stdout(fnull):
-                if backend_name.lower() in ('sqlite', 'duckdb'):
-                    self.u.load_backend(backend_name, filename=filename, **kwargs)
-                    backend_name = self.u.loaded_backend.__class__.__name__
-                else:
-                    correct_backend = False
-        except Exception as e:
-            if e.args:
-                e.args = (f'process() ERROR: {str(e.args[0])}',) + e.args[1:]
-            raise
-
-        if not correct_backend:
-            raise RuntimeError("Please check the 'backend_name' argument as it is not supported by DSI\n"
-                            "Eligible backend_names are: Sqlite, DuckDB")
+        converter = Terminal(debug=0, runTable=False)
+        converter.user_wrapper = True
+        converter.active_metadata = self.t.active_metadata
 
         try:
-            self.u.ingest()
-            self.u.close()
+            with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
+                converter.load_backend(backend_name, filename=filename, **kwargs)
+                backend_name = converter.loaded_backend.__class__.__name__
+            try:
+                converter.ingest()
+            finally:
+                converter.close()
             self.t.load_backend(backend_name, filename=filename)
-        except Exception as e: # there really shouldn't be an error here
-            if e.args:
-                e.args = (f'process() ERROR: {str(e.args[0])}',) + e.args[1:]
+        except Exception as e:
+            self.t._prefix_error(e, 'process() ERROR')
             raise
+        finally:
+            self._discard_pending()
 
         self.main_backend_obj = self.t.loaded_backend
         self.read_only_flag = False
         self.database_name = filename
 
 
+
     def list_writers(self):
         """
         Prints a list of valid writers that can be used in the `writer_name` argument in `write()`
         """
-        writers = [name for name in self.t.module_collection['writer']]
-        print("\nValid Writers for `writer_name` in write():", writers, "\n")
+        print("\nValid Writers for `writer_name` in write():")
         print("ER_Diagram  : Creates a visual ER diagram image based on all tables in DSI.")
         print("Table_Plot  : Generates a plot of numerical data from a specified table.")
         print("Csv         : Exports the data of a specified table to a CSV file.")
@@ -1015,106 +1004,47 @@ class DSI:
             Required when using "Table_Plot", "Csv" or "Parquet" to specify which table to export.
         """
         if self.schema_read:
-            raise RuntimeError("ERROR: Cannot write() until all associated data is loaded after a complex schema")
-        if not self.t.valid_backend(self.main_backend_obj):
-            raise RuntimeError("ERROR: Cannot write() data from an empty backend. Please ensure there is data in it.")
+            raise RuntimeError("write() ERROR: Cannot write() until all associated data is loaded after a complex schema")
 
-        collection = None
-        if "collection" in kwargs:
-            collection = kwargs["collection"]
-            if table_name is None:
-                table_name = "object_writer"
-            if isinstance(collection, dict):
-                if all(isinstance(val, list) for val in collection.values()):
-                    self.t.active_metadata = OrderedDict([(table_name, collection)])
-                elif not any(isinstance(val, dict) for val in collection.values()): # single dict with one value per key (no nested dicts)
-                    temp_dict = OrderedDict()
-                    for k, v in collection.items():
-                        temp_dict[k] = [v]
-                    self.t.active_metadata = OrderedDict([(table_name, temp_dict)])
-                else:
-                    raise ValueError("write() ERROR: 'collection' cannot have nested dictionaries as values.")
-            elif isinstance(collection, pd.DataFrame):
-                try:
-                    ordered_df = OrderedDict((col, collection[col].tolist()) for col in collection.columns)
-                    self.t.active_metadata = OrderedDict([(table_name, ordered_df)])
-                except Exception:
-                    raise ValueError("write() ERROR: Could not open the 'collections' DataFrame.")
-            else:
-                raise ValueError("write() ERROR: Input 'collection' arg has to be a dictionary or pandas DataFrame")
-
-        else:
-            try:
-                self.t.process()
-            except Exception as e:
-                if e.args:
-                    e.args = (f'write() ERROR: {str(e.args[0])}',) + e.args[1:]
-                raise
+        collection = kwargs.pop("collection", None)
+        if collection is not None and table_name is None:
+            table_name = "object_writer"
 
         if writer_name.endswith(".py"):
-            if not os.path.exists(writer_name):
-                raise RuntimeError("write() ERROR: `writer_name` must be a valid filepath to the custom Writer. Please check again.")
-
-            import ast
-            parsed_data = None
-            try:
-                with open(writer_name, "r", encoding="utf-8") as external_reader:
-                    parsed_data = ast.parse(external_reader.read(), filename=writer_name)
-            except Exception:
-                raise RuntimeError("write() Error: Could not read the Python file with the custom Writer.")
-
-            class_name = None
-            init_params = []
-            for node in parsed_data.body:
-                if isinstance(node, ast.ClassDef):
-                    class_name = node.name
-                    functions = {item.name: item.args for item in node.body if isinstance(item, ast.FunctionDef)}
-
-                    if "__init__" in functions and "get_rows" in functions:
-                        arg_names = [a.arg for a in functions["__init__"].args]
-                        if arg_names and arg_names[0] == "self":
-                            arg_names = arg_names[1:]
-
-                        init_params = arg_names + [a.arg for a in functions["__init__"].kwonlyargs]
-
-            if class_name is None:
-                raise RuntimeError("write() Error: The custom Writer must be structured as a Class in the Python script.")
-
-            updated = {}
-            for param in init_params:
-                if any(f in param.lower() for f in ["file", "folder", "path", "filename"]):
-                    updated[param] = filename
-                if "table" in param.lower():
-                    updated[param] = table_name
-
-            try:
-                self.t.add_external_python_module('writer', class_name, writer_name)
-                self.t.load_writer(class_name, **updated, **kwargs)
-            except Exception as e:
-                if e.args:
-                    e.args = (f'write() ERROR: {str(e.args[0])}',) + e.args[1:]
-                raise
+            writer_key, writer_kwargs = self._register_custom_plugin('writer', writer_name, "get_rows", filename, table_name, kwargs)
         else:
-            try:
-                if writer_name.lower() in ["er_diagram", "er diagram"]:
-                    self.t.load_module('plugin', 'ER_Diagram', 'writer', filename=filename, **kwargs)
-                elif writer_name.lower() in ["table_plot", "table plot"]:
-                    self.t.load_module('plugin', 'Table_Plot', 'writer', filename=filename, table_name = table_name, **kwargs)
-                elif writer_name.lower() in ["csv", "csv writer", "csv_writer"]:
-                    self.t.load_module('plugin', 'Csv_Writer', 'writer', filename=filename, table_name = table_name, **kwargs)
-                elif writer_name.lower() in ["parquet", "parquet writer", "parquet_writer"]:
-                    self.t.load_module('plugin', 'Parquet_Writer', 'writer', filename=filename, table_name = table_name, **kwargs)
-                else:
-                    raise RuntimeError("Please check your spelling of the 'writer_name' argument as it does not exist in DSI\n"
-                                       "                             View eligible writers in the output of `list_writers()`")
-            except Exception as e:
-                if e.args:
-                    e.args = (f'write() ERROR: {str(e.args[0])}',) + e.args[1:]
-                raise
+            writer_key = writer_name.lower().replace(" ", "_").removesuffix("_writer")
+            if writer_key not in self.t.module_collection['writer']:
+                raise RuntimeError("write() ERROR: Please check the 'writer_name' argument as it does not exist in DSI.\n"
+                                   "View eligible writers in the output of `list_writers()`")
+            writer_kwargs = {'filename': filename, 'table_name': table_name}
 
-        self.t.active_metadata = OrderedDict()
-        msg = f"Successfully wrote to the output file {filename}"
-        logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
+        if collection is None and not self.t.valid_backend(self.main_backend_obj):
+            raise RuntimeError("write() ERROR: Cannot write() data from an empty backend. Please ensure there is data in it.")
+
+        try:
+            if collection is not None:
+                if isinstance(collection, dict):
+                    if any(isinstance(val, dict) for val in collection.values()):
+                        raise ValueError("'collection' cannot have nested dictionaries as values.")
+                    if all(isinstance(val, list) for val in collection.values()):
+                        table = OrderedDict(collection)
+                    else:   # single dict with one value per key
+                        table = OrderedDict((k, [v]) for k, v in collection.items())
+                elif isinstance(collection, pd.DataFrame):
+                    table = OrderedDict((col, collection[col].tolist()) for col in collection.columns)
+                else:
+                    raise ValueError("Input 'collection' arg has to be a dictionary or pandas DataFrame")
+                self.t.active_metadata = OrderedDict([(table_name, table)])
+            else:
+                self.t.process()
+
+            self.t.load_writer(writer_key, **writer_kwargs, **kwargs)
+        except Exception as e:
+            self.t._prefix_error(e, 'write() ERROR')
+            raise
+        finally:
+            self._discard_pending()
 
 
 
@@ -1122,95 +1052,75 @@ class DSI:
         """
         Gets the names and dimensions (rows x columns) of all tables in the active backend.
 
-        Arguments:
-            collection (bool): If True, returns a Python list of all the table names else if False (default), prints each table's name and dimensions to the console.
+        `collection` : bool, optional, default False.
+            If True, returns a list of all table names.
 
-        Returns:
-            list | None : list of table names if collection is True, else None. If there are no tables in the backend, then nothing is returned or printed.
+            If False (default), prints each table's name and dimensions.
 
-        Raises:
-            ValueError: If backend is empty or invalid.
-            RuntimeError: If called before schema data is loaded or if listing fails.
+        `return` : list of table names if `collection` is True, else None.
         """
         if self.schema_read:
             raise RuntimeError("ERROR: Cannot call list() until all associated data is loaded after a complex schema")
         if not self.t.valid_backend(self.main_backend_obj):
             raise RuntimeError("ERROR: Cannot list() tables of an empty backend. Please ensure there is data in it.")
 
-        output = None
         try:
-            f = io.StringIO()
-            with redirect_stdout(f):
-                table_list = self.t.list(collection)
-            output = f.getvalue()
+            table_list = self.t.list(collection)
         except Exception as e:
-            if e.args:
-                e.args = (f'list() ERROR: {str(e.args[0])}',) + e.args[1:]
+            self.t._prefix_error(e, 'list() ERROR')
             raise
-
         
-        if collection:
-            return table_list
-        else:
-            print(output)
-            return None
+        return table_list if collection else None
 
 
 
     def summary(self, table_name = None, collection = False):
         """
-        Prints numerical metadata and (optionally) sample data from tables in the active backend.
+        Prints or returns numerical metadata for tables in the active backend.
 
         `table_name` : str, optional
-            If specified, only the numerical metadata for that table will be printed.
-            
-            If None (default), metadata for all available tables is printed.
-        
-        `collection` : bool, optional, default False. 
-            If True, and table_name specified, returns a Pandas DataFrame of the summary of that table.
+            If specified, only that table is summarized.
 
-            If True, and table_name not specified, returns a list of Pandas DataFrames of the summary of all tables.
-            
-            If False (default), prints each table's name and numerical metadata to the console.
+            If None (default), all tables in the backend are summarized.
+
+        `collection` : bool, optional, default False.
+            If True, returns the summary instead of printing it.
+
+            If False (default), prints each table's name and its summary.
+
+        `return` : If `collection` is True, a pandas DataFrame when `table_name` is specified,
+            or a list of pandas DataFrames (one per table) when it is not. Otherwise None.
         """
         if self.schema_read:
             raise RuntimeError("ERROR: Cannot call summary() until all associated data is loaded after a complex schema")
         if not self.t.valid_backend(self.main_backend_obj):
             raise RuntimeError("ERROR: Cannot call summary() on an empty backend. Please ensure there is data in it.")
         
-        output = None
         try:
-            f = io.StringIO()
-            with redirect_stdout(f):
-                summary_df = self.t.summary(table_name, collection)
-            output = f.getvalue()
+            summary_df = self.t.summary(table_name, collection)
         except Exception as e:
-            if e.args:
-                e.args = (f'summary() ERROR: {str(e.args[0])}',) + e.args[1:]
+            if e.args and isinstance(e.args[0], str):
+                e.args = (re.sub(r"this \w+ database", "this backend", e.args[0]), *e.args[1:])
+            self.t._prefix_error(e, 'summary() ERROR')
             raise
-
-        if collection:
-            return summary_df
-        else:
-            print(output)
+        return summary_df if collection else None
 
 
 
     def num_tables(self, **kwargs):
         """
-        Prints the number of tables in the active backend.
+        Prints and returns the number of tables in the active backend.
+
+        `return` : int, the number of tables
         """
         if self.schema_read:
-            raise RuntimeError("ERROR: Cannot call num_tables() until all associated data is loaded after a complex schema")
+            raise RuntimeError("num_tables() ERROR: Cannot call num_tables() until all associated data is loaded after a complex schema")
         if not self.t.valid_backend(self.main_backend_obj):
-            raise RuntimeError("ERROR: Cannot call num_tables() on an empty backend. Please ensure there is data in it.")
+            raise RuntimeError("num_tables() ERROR: Cannot call num_tables() on an empty backend. Please ensure there is data in it.")
         try:
-            count = self.t.num_tables(**kwargs)
-            if count is not None:
-                return count
+            return self.t.num_tables(**kwargs)
         except Exception as e:
-            if e.args:
-                e.args = (f'num_tables() ERROR: {str(e.args[0])}',) + e.args[1:]
+            self.t._prefix_error(e, 'num_tables() ERROR')
             raise
 
 
@@ -1231,17 +1141,22 @@ class DSI:
             If None (default), all columns are displayed.
         """
         if self.schema_read:
-            raise RuntimeError("ERROR: Cannot display() until all associated data is loaded after a complex schema")
+            raise RuntimeError("display() ERROR: Cannot display() until all associated data is loaded after a complex schema")
         if not self.t.valid_backend(self.main_backend_obj):
-            raise RuntimeError("ERROR: Cannot call display() data from an empty backend. Please ensure there is data in it.")
+            raise RuntimeError("display() ERROR: Cannot call display() data from an empty backend. Please ensure there is data in it.")
         if isinstance(num_rows, list):
-            display_cols = num_rows
-            num_rows = 25
+            display_cols, num_rows = num_rows, 25
+        if isinstance(display_cols, str):
+            display_cols = [display_cols]
+        if isinstance(num_rows, bool) or not isinstance(num_rows, int) or num_rows < 1:
+            raise ValueError("display() ERROR: 'num_rows' must be a positive integer")
+        if display_cols is not None and not (isinstance(display_cols, list) and all(isinstance(c, str) for c in display_cols)):
+            raise ValueError("display() ERROR: 'display_cols' must be a list of column names")
+
         try:
             self.t.display(table_name, num_rows, display_cols)
         except Exception as e:
-            if e.args:
-                e.args = (f'display() ERROR: {str(e.args[0])}',) + e.args[1:]
+            self.t._prefix_error(e, 'display() ERROR')
             raise
 
 
