@@ -1,32 +1,46 @@
 """
 Zenodo Webserver Backend for DSI.
 
-Read-only backend that pulls public metadata from Zenodo and exposes it as
-two stable in-memory DSI tables:
+Read-only backend that retrieves research record metadata and file
+information from Zenodo.
 
-    datasets
-    resources
+The backend supports two query tiers:
 
-Design
-------
-- datasets: one row per Zenodo record
-- resources: one row per file attached to any Zenodo record
-- no errors table
+    datasets:
+        Tier 1 - Discover Zenodo records and retrieve dataset metadata.
 
-Supported inputs
-----------------
-- params={"keywords": "...", "limit": 5}
-- params={"q": "...", "limit": 5}
-- params={"record_id": "16537543"}
-- params={"doi": "10.5281/zenodo.16537543"}
+    resources:
+        Tier 2 - Retrieve and validate file URLs associated with
+        selected Zenodo records.
 
-Convenience inputs are also supported:
-- Zenodo(keywords="climate", limit=5)
-- Zenodo(record_id="16537543")
-- Zenodo(doi="10.5281/zenodo.16537543")
+Initialization validates the connection and creates an empty
+OrderedDict cache.
 
-Official Zenodo API used
-------------------------
+Dictionary queries through query_artifacts() retrieve data from
+the Zenodo API, return a pandas DataFrame, and update the cache.
+
+String queries through query_artifacts() search existing cached
+tables without making additional API requests.
+
+Examples
+--------
+backend = Zenodo()
+
+backend.query_artifacts({
+    "keywords": "climate",
+    "limit": 5,
+    "return_type": "datasets"
+})
+
+backend.query_artifacts({
+    "record_id": "16537543",
+    "return_type": "resources"
+})
+
+backend.query_artifacts("format = csv")
+
+Official Zenodo API
+-------------------
 GET https://zenodo.org/api/records
 GET https://zenodo.org/api/records/{record_id}
 """
@@ -112,6 +126,13 @@ class Zenodo(Webserver):
         "access_right",
     }
 
+    RECORD_ID_KEYS = ("record_id", "recordId", "recordID")
+    DOI_KEYS = ("doi", "DOI")
+    SEARCH_KEYS = (
+        "keywords", "q", "communities",
+        "resource_type", "access_right",
+    )
+
     DATASET_COLUMNS = [
         "dataset_id",
         "concept_record_id",
@@ -155,127 +176,49 @@ class Zenodo(Webserver):
         "raw_metadata",
     ]
 
-    def __init__(
-        self,
-        url=None,
-        params=None,
-        keywords=None,
-        record_id=None,
-        doi=None,
-        limit=None,
-        **kwargs,
-    ) -> None:
-        """
-        Initialize Zenodo backend.
-        """
-        base_url = url or self.DEFAULT_URL
+    def __init__(self, url=None, **kwargs) -> None:
+        """Open and validate a Zenodo connection with an empty cache."""
+        self.base_url = (url or self.DEFAULT_URL).rstrip("/")
+        parsed = urlparse(self.base_url)
 
-        parsed = urlparse(base_url)
-        if not parsed.scheme or not parsed.netloc:
+        if parsed.scheme != "https" or not parsed.netloc:
             raise ValueError("Invalid Zenodo base URL")
 
-        self.base_url = base_url.rstrip("/")
         self.records_api = f"{self.base_url}/api/records"
-
-        self.timeout = kwargs.get("timeout", 60)
-        self.verify_ssl = kwargs.get("verify_ssl", kwargs.get("verify", True))
-        self.validate_resource_urls = kwargs.get("validate_resource_urls", False)
-        self.retries = kwargs.get("retries", 3)
+        self.timeout = 60
+        self.verify_ssl = True
         self.use_truststore = kwargs.get("use_truststore", False)
-        self.token = kwargs.get("token", os.getenv("ZENODO_TOKEN"))
-        self.validate_error_msg = None
-        self.validate_on_init = kwargs.get("validate_on_init", True)
-        self.auto_load = kwargs.get("auto_load", True)
         self.only_validate = kwargs.get("only_validate", False)
+        self.validate_error_msg = None
 
         self.headers = {
             "User-Agent": "dsi-zenodo-backend/1.0",
             "Accept": "application/json",
         }
 
-        if self.token:
-            self.headers["Authorization"] = f"Bearer {self.token}"
+        token = kwargs.get("token") or os.getenv("ZENODO_TOKEN")
+        if token:
+            self.headers["Authorization"] = f"Bearer {token}"
 
-        self.session = self._create_session(self.retries)
-
+        self.session = self._create_session(retries=3)
         self._cache = OrderedDict()
-        self.tables = self._cache
         self._loaded = False
 
-        self.params = self._build_params(
-            params=params,
-            keywords=keywords,
-            record_id=record_id,
-            doi=doi,
-            limit=limit,
-        )
+        try:
+            if not self.validate_connection():
+                raise ConnectionError(
+                    self.validate_error_msg
+                    or "Validating Zenodo connection failed."
+                )
+        except Exception:
+            self.session.close()
+            raise
 
-        self.last_search_response = None
-        self.last_request_params = None
-        self.raw_records = []
-
-        self._initialize_empty_tables()
-
-        if self.only_validate:
-            self._loaded = False
-            return
-
-        if self.validate_on_init and not self.validate_connection():
-            self._loaded = False
-            raise ConnectionError(self.validate_error_msg or "Validating Zenodo connection failed.")
-
-        if self.params and self.auto_load:
-            self._load_initial_data(self.params)
-
-        self._loaded = True
+        self._loaded = not self.only_validate
 
     # ------------------------------------------------------------------
     # Setup helpers
     # ------------------------------------------------------------------
-
-    def _build_params(
-        self,
-        params=None,
-        keywords=None,
-        record_id=None,
-        doi=None,
-        limit=None,
-    ):
-        if params is not None and any(
-            value is not None for value in [keywords, record_id, doi]
-        ):
-            raise ValueError(
-                "Use either params or convenience inputs "
-                "(keywords, record_id, doi), not both."
-            )
-
-        if params is not None:
-            built = dict(params)
-        else:
-            built = {}
-
-            if keywords is not None:
-                built["keywords"] = keywords
-
-            if record_id is not None:
-                built["record_id"] = record_id
-
-            if doi is not None:
-                built["doi"] = doi
-
-        if limit is not None:
-            built["limit"] = limit
-
-        return built
-
-    def _initialize_empty_tables(self):
-        self._cache["datasets"] = OrderedDict(
-            {col: [] for col in self.DATASET_COLUMNS}
-        )
-        self._cache["resources"] = OrderedDict(
-            {col: [] for col in self.RESOURCE_COLUMNS}
-        )
-        self.tables = self._cache
 
     def _create_session(self, retries):
         session = requests.Session()
@@ -307,31 +250,40 @@ class Zenodo(Webserver):
 
     def validate_connection(self):
         """
-        Validate that Zenodo Records API is reachable.
+        Validate that the Zenodo Records API is reachable.
 
-        Return
-        ------
+        Returns
+        -------
         bool
-            True if connection is valid, False otherwise.
+            True when the API returns a valid search response,
+            otherwise False.
         """
+
+        self.validate_error_msg = None
+
         try:
-            response = self.session.get(
+            data = self._request(
                 self.records_api,
                 params={"size": 1},
-                timeout=self.timeout,
-                verify=self.verify_ssl,
             )
-            response.raise_for_status()
-            data = response.json()
 
-            if "hits" not in data:
-                self.validate_error_msg = "Zenodo Records API returned unexpected response."
+            hits = data.get("hits")
+
+            if (
+                not isinstance(hits, dict)
+                or not isinstance(hits.get("hits"), list)
+            ):
+                self.validate_error_msg = (
+                    "Zenodo Records API returned an unexpected response."
+                )
                 return False
 
             return True
 
-        except Exception as e:
-            self.validate_error_msg = f"Unable to connect to Zenodo API: {e}"
+        except (requests.RequestException, ValueError, AttributeError) as exc:
+            self.validate_error_msg = (
+                f"Unable to connect to Zenodo API: {exc}"
+            )
             return False
 
     def ingest_artifacts(self, artifacts, **kwargs) -> None:
@@ -340,20 +292,74 @@ class Zenodo(Webserver):
         """
         raise NotImplementedError("Zenodo backend is read-only.")
 
-
     def query_artifacts(self, query, **kwargs):
-        raise NotImplementedError("query() is not implemented for Zenodo because it is not a SQL backend.")
+        """Retrieve one remote table or search existing cached tables.
 
+        Dictionary queries return one pandas DataFrame and update
+        the corresponding OrderedDict cache.
+
+        String queries search cached data and return ValueObjects.
+        """
+        if not self._loaded:
+            raise RuntimeError("Zenodo backend is not open.")
+
+        if not (
+            isinstance(query, dict)
+            or (isinstance(query, str) and query.strip())
+        ):
+            raise ValueError(
+                "Input query must be a dictionary of parameters "
+                "or a nonempty string."
+            )
+
+        if isinstance(query, str):
+            query = query.strip()
+
+            if not any(
+                operator in query for operator in self.operators
+            ) and not re.search(r"\([^)]*\)", query):
+                matches = self.find_cell(query, row=True)
+            else:
+                column_name, relation = self.check_relational_query(query)
+                matches = self.find_relation(column_name, relation)
+
+            if not matches:
+                print(f"WARNING: No cached values matched the query: {query}")
+
+            return matches
+
+        params = dict(query)
+        return_type = params.pop("return_type", "datasets")
+        self._validate_params(params, return_type)
+
+        records = self._records_from_params(params)
+        rows = self._extract_tables(records, params, return_type)
+
+        columns = (
+            self.DATASET_COLUMNS
+            if return_type == "datasets"
+            else self.RESOURCE_COLUMNS
+        )
+
+        table = self._rows_to_table_with_columns(rows, columns)
+        dataframe = pd.DataFrame(table)
+        dataframe.attrs["table_name"] = return_type
+
+        self._cache[return_type] = table
+
+        return dataframe
 
     def get_table(self, table_name, dict_return=False, **kwargs):
+        """
+        Return a cached table as a DataFrame or OrderedDict.
+        """
+
         if not self._loaded:
-            raise RuntimeError("No data loaded.")
+            raise RuntimeError("Zenodo backend is not open.")
 
-        resolved_name = self._resolve_table_name(table_name)
-        table = self._cache.get(resolved_name)
+        table_name = self._resolve_table_name(table_name)
 
-        if table is None:
-            raise ValueError(f"Table '{resolved_name}' not found.")
+        table = self._cache[table_name]
 
         if dict_return:
             return table
@@ -369,45 +375,65 @@ class Zenodo(Webserver):
 
 
     def process_artifacts(self, **kwargs):
-        if not self._loaded:
-            return OrderedDict()
-
+        """Return cached tables for DSI writers and processing."""
         return self._cache
 
 
     def get_schema(self):
-        schema_lines = []
+        """Describe supported Zenodo queries and cached results."""
+        return """
+Zenodo Webserver query guide
 
-        for table_name, table in self._cache.items():
-            cols = []
+Dictionary input makes an API request to Zenodo.
 
-            for col_name, values in table.items():
-                dtype = "TEXT"
+Tier 1 - datasets (default):
+    {"keywords": "climate", "limit": 5}
+    {"record_id": "16537543"}
+    {"doi": "10.5281/zenodo.16537543"}
 
-                for value in values:
-                    if value is None:
-                        continue
+Tier 2 - resources:
+    {"record_id": "16537543", "return_type": "resources"}
+    {"doi": "10.5281/zenodo.16537543", "return_type": "resources"}
 
-                    if isinstance(value, bool):
-                        dtype = "BOOLEAN"
-                    elif isinstance(value, int):
-                        dtype = "INTEGER"
-                    elif isinstance(value, float):
-                        dtype = "REAL"
+Record IDs and DOIs may also be provided as lists.
 
-                    break
+Search parameters:
+    keywords, q, communities, resource_type, access_right
 
-                cols.append(f"    {col_name} {dtype}")
+Pagination:
+    limit, size, page, sort
 
-            create_stmt = (
-                f"CREATE TABLE {table_name} (\n"
-                + ",\n".join(cols)
-                + "\n);"
-            )
-            schema_lines.append(create_stmt)
+The default search limit is 25.
 
-        return "\n\n".join(schema_lines)
+Dictionary queries return one pandas DataFrame and update
+the corresponding OrderedDict cache.
 
+The cached table name is available in result.attrs["table_name"].
+
+Tier 1 resource_count represents advertised files before validation.
+Tier 2 returns only positively validated file URLs.
+
+String input searches existing cached tables without API requests.
+
+Examples:
+    "climate"
+    "resource_count >= 2"
+    "format = csv"
+    "title ~~ climate"
+    "size (100, 2000)"
+
+Operators: =, ==, !=, >, <, >=, <=, ~, ~~, ()
+
+Use single quotes for quoted relational values.
+String queries return lists of DSI ValueObjects.
+Row numbers are one-indexed.
+
+Repeated dictionary queries replace the corresponding cached
+table while preserving other cached tables.
+
+Use list(), get_table(), display(), and summary() to inspect
+cached data. Use close() to release the connection.
+""".strip()
 
     # ------------------------------------------------------------------
     # Find/search methods
@@ -497,292 +523,175 @@ class Zenodo(Webserver):
 
         return matches
 
-
-    def find_cell(self, query_object, row=True, **kwargs):
+    def find_cell(self, query_object, row=False, **kwargs):
         """
-        Search input across cell values.
+        Search cached tables for matching cell values.
 
         Parameters
         ----------
         query_object : Any
             Value to search for.
-        row : bool, optional
+
+        row : bool
             If True, return full matching rows.
-            If False, return individual matching cells.
+            Otherwise, return individual matching cells.
 
         Returns
         -------
         list[ValueObject]
+            Matching cells or rows with one-based row numbers.
         """
+
         if query_object is None:
             return []
 
+        if isinstance(query_object, str):
+            if not query_object.strip():
+                return []
+
         matches = []
-        seen_rows = set()
 
         is_str_query = isinstance(query_object, str)
-        query_lower = query_object.lower() if is_str_query else None
+
+        query_lower = (
+            query_object.lower()
+            if is_str_query
+            else None
+        )
 
         for table_name, table_data in self._cache.items():
+
             df = pd.DataFrame(table_data)
 
             if df.empty:
                 continue
 
-            cols = list(df.columns)
-
             for row_idx, row_data in df.iterrows():
-                row_matched = False
 
-                for col in cols:
+                for col in df.columns:
+
                     cell = row_data[col]
-                    match = False
 
-                    if query_object == cell:
-                        match = True
-                    elif is_str_query and query_lower in str(cell).lower():
-                        match = True
-
-                    if not match:
+                    if pd.api.types.is_scalar(cell) and pd.isna(cell):
                         continue
 
-                    if row:
-                        row_matched = True
-                        break
+                    if is_str_query:
+                        matched = (
+                            query_lower in str(cell).lower()
+                        )
+                    else:
+                        matched = cell == query_object
+
+                        if not isinstance(matched, bool):
+                            try:
+                                matched = bool(matched)
+                            except (TypeError, ValueError):
+                                matched = False
+
+                    if not matched:
+                        continue
 
                     val = self.ValueObject()
+
                     val.t_name = table_name
-                    val.c_name = [col]
-                    val.row_num = int(row_idx)
-                    val.value = cell
-                    val.type = "cell"
-                    matches.append(val)
+                    val.row_num = int(row_idx) + 1
 
-                if row and row_matched:
-                    key = (table_name, int(row_idx))
+                    if row:
 
-                    if key in seen_rows:
-                        continue
+                        val.c_name = list(df.columns)
+                        val.value = row_data.tolist()
+                        val.type = "row"
+                        matches.append(val)
+                        break
 
-                    seen_rows.add(key)
+                    else:
 
-                    matches.append(
-                        self._row_to_value_object(
-                            table_name=table_name,
-                            row_num=int(row_idx),
-                            row=row_data.to_dict(),
-                            value_type="row",
-                        )
-                    )
+                        val.c_name = [col]
+                        val.value = cell
+                        val.type = "cell"
+                        matches.append(val)
 
         return matches
 
+    def find_relation(self, column_name, relation, **kwargs):
+        """Filter cached tables and return one-indexed DSI ValueObjects."""
+        if not isinstance(column_name, str) or not isinstance(relation, str):
+            raise TypeError("Column name and relation must be strings.")
 
-    def _parse_find_query(self, query):
-        operators = ["~~", ">=", "<=", "!=", "==", ">", "<", "=", "~"]
+        column_name = column_name.strip()
+        if not column_name:
+            raise ValueError("Column name cannot be empty.")
 
-        for op in operators:
-            pattern = rf"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*{re.escape(op)}\s*(.+?)\s*$"
-            match = re.match(pattern, query)
+        operator, target = self._parse_relation(relation)
+        matches = []
 
-            if match:
-                column_name = match.group(1)
-                value = match.group(2).strip().strip("'").strip('"')
-                return column_name, op, value
+        for table_name, table_data in self._cache.items():
+            df = pd.DataFrame(table_data)
 
-        return None
+            if df.empty or column_name not in df.columns:
+                continue
 
+            series = df[column_name]
+            valid = series.notna()
 
-    def _apply_pandas_filter(self, df, column, operator, value):
-        """Apply comparison filter using pandas."""
-        if operator == ">":
-            return df[df[column] > value]
+            if operator in {">", "<", ">=", "<=", "range"}:
+                numeric = pd.to_numeric(series, errors="coerce")
 
-        if operator == "<":
-            return df[df[column] < value]
+            if operator == ">":
+                mask = numeric > target
 
-        if operator == ">=":
-            return df[df[column] >= value]
+            elif operator == "<":
+                mask = numeric < target
 
-        if operator == "<=":
-            return df[df[column] <= value]
+            elif operator == ">=":
+                mask = numeric >= target
 
-        if operator == "==":
-            return df[df[column] == value]
+            elif operator == "<=":
+                mask = numeric <= target
 
-        if operator == "!=":
-            return df[df[column] != value]
-
-        if operator == "contains":
-            return df[
-                df[column].astype(str).str.contains(
-                    str(value),
-                    case=False,
-                    na=False,
-                )
-            ]
-
-        if operator == "range":
-            min_val, max_val = value
-            return df[(df[column] >= min_val) & (df[column] <= max_val)]
-
-        return pd.DataFrame()
-
-
-    def _parse_value(self, value_str):
-        """Convert string to appropriate Python type."""
-        value_str = str(value_str).strip()
-
-        if (
-            value_str.startswith("'")
-            and value_str.endswith("'")
-        ) or (
-            value_str.startswith('"')
-            and value_str.endswith('"')
-        ):
-            value_str = value_str[1:-1]
-
-        try:
-            if "." not in value_str:
-                return int(value_str)
-            return float(value_str)
-        except ValueError:
-            return value_str
-
-
-    def find_relation(self, query, relation=None, **kwargs):
-        """
-        Supports both condition queries and Zenodo API-backed lookup/search.
-
-        Examples:
-            find_relation("resource_count", ">= 1")
-            find_relation("dataset_id", "= 16537543")
-            find_relation("title", "~~ climate")
-            find_relation("resource_count >= 1")
-            find_relation("16537543")
-            find_relation("10.5281/zenodo.16537543")
-            find_relation("climate", limit=2)
-            find_relation({"keywords": "climate", "limit": 2})
-            find_relation(["16537543", "16537544"])
-        """
-        if query is None:
-            return self.tables
-
-        try:
-            # find_relation("dataset_id", "= 16537543")
-            if relation is not None:
-                operator, value = self._parse_relation(relation)
-                matches = []
-
-                for table_name in self.list(collection=True):
-                    df = self.get_table(table_name, dict_return=False)
-
-                    if df.empty or query not in df.columns:
-                        continue
-
-                    if operator in {">", "<", ">=", "<=", "range"}:
-                        df[query] = pd.to_numeric(df[query], errors="coerce")
-                        df = df.dropna(subset=[query])
-
-                    filtered = self._apply_pandas_filter(df, query, operator, value)
-
-                    for idx, row in filtered.iterrows():
-                        vo = self.ValueObject()
-                        vo.t_name = table_name
-                        vo.c_name = list(df.columns)
-                        vo.row_num = int(idx) + 1
-                        vo.value = row.tolist()
-                        vo.type = "relation"
-                        matches.append(vo)
-
-                return matches
-
-            # One-string condition:
-            # find_relation("resource_count >= 1")
-            if isinstance(query, str):
-                parsed = self._parse_find_query(query)
-
-                if parsed is not None:
-                    column_name, op, target_value = parsed
-                    operator, value = self._parse_relation(f"{op} {target_value}")
-                    matches = []
-
-                    for table_name in self.list(collection=True):
-                        df = self.get_table(table_name, dict_return=False)
-
-                        if df.empty or column_name not in df.columns:
-                            continue
-
-                        if operator in {">", "<", ">=", "<=", "range"}:
-                            df[column_name] = pd.to_numeric(
-                                df[column_name],
-                                errors="coerce",
-                            )
-                            df = df.dropna(subset=[column_name])
-
-                        filtered = self._apply_pandas_filter(
-                            df,
-                            column_name,
-                            operator,
-                            value,
+            elif operator in {"==", "!="}:
+                if (
+                    pd.api.types.is_numeric_dtype(series)
+                    and not pd.api.types.is_bool_dtype(series)
+                ):
+                    try:
+                        equal = series == self._parse_value(
+                            target, numeric=True
                         )
-
-                        for idx, row in filtered.iterrows():
-                            vo = self.ValueObject()
-                            vo.t_name = table_name
-                            vo.c_name = list(df.columns)
-                            vo.row_num = int(idx) + 1
-                            vo.value = row.tolist()
-                            vo.type = "relation"
-                            matches.append(vo)
-
-                    return matches
-
-            # API-backed query path:
-            # find_relation({"keywords": "climate", "limit": 2})
-            if isinstance(query, dict):
-                self.params = query
-                self._load_initial_data(query)
-                self._loaded = True
-                return self.tables
-
-            # API-backed list path:
-            # find_relation(["16537543", "16537544"])
-            if isinstance(query, list):
-                self.params = {"record_id": query}
-                self._load_initial_data(self.params)
-                self._loaded = True
-                return self.tables
-
-            # API-backed string path:
-            # find_relation("16537543")
-            # find_relation("10.5281/zenodo.16537543")
-            # find_relation("climate", limit=2)
-            if isinstance(query, str):
-                normalized_record_id = self.normalize_record_id(query)
-                normalized_doi = self.normalize_doi(query)
-
-                if normalized_record_id:
-                    self.params = {"record_id": normalized_record_id}
-                    self._load_initial_data(self.params)
-                elif normalized_doi:
-                    self.params = {"doi": normalized_doi}
-                    self._load_initial_data(self.params)
+                    except ValueError:
+                        equal = pd.Series(False, index=series.index)
                 else:
-                    query_params = {"keywords": query}
-                    query_params.update(kwargs)
-                    self.params = query_params
-                    self._load_initial_data(self.params)
+                    equal = (
+                        series.astype(str).str.casefold()
+                        == target.casefold()
+                    )
 
-                self._loaded = True
-                return self.tables
+                mask = equal if operator == "==" else ~equal
 
-        except Exception:
-            self._loaded = False
-            raise
+            elif operator == "contains":
+                mask = series.astype(str).str.contains(
+                    target, case=False, regex=False, na=False
+                )
 
-        raise TypeError("find_relation() expects None, str, list, or dict.")
+            elif operator == "range":
+                lower, upper = target
+                mask = (numeric >= lower) & (numeric <= upper)
 
+            else:
+                raise ValueError(
+                    f"Unsupported relational operator: {operator}"
+                )
+
+            for index, row in df.loc[(valid & mask).fillna(False)].iterrows():
+                match = self.ValueObject()
+                match.t_name = table_name
+                match.c_name = list(df.columns)
+                match.row_num = int(index) + 1
+                match.value = row.tolist()
+                match.type = "relation"
+                matches.append(match)
+
+        return matches
 
     def list(self, collection=False, **kwargs):
         if collection:
@@ -794,193 +703,151 @@ class Zenodo(Webserver):
 
 
     def num_tables(self):
-        if not self._loaded:
-            print("0 tables loaded")
-            return 0
+        """Print the number of cached tables."""
 
-        table_count = len(self._cache)
-        print(f"{table_count} tables loaded")
-        return table_count
+        print(f"{len(self._cache)} tables loaded")
 
 
     def display(self, table_name, num_rows=25, display_cols=None, **kwargs):
-        if not self._loaded:
-            raise RuntimeError("No data loaded. Cannot display empty backend.")
-
-        resolved_name = self._resolve_table_name(table_name)
-        table = self._cache.get(resolved_name)
-
-        if table is None:
-            raise ValueError(f"Table '{resolved_name}' not found.")
-
-        df = pd.DataFrame(table)
+        """Return a preview of a cached table."""
+        df = self.get_table(table_name)
+        max_rows = len(df)
 
         if display_cols:
-            missing_cols = set(display_cols) - set(df.columns)
-            if missing_cols:
-                raise ValueError(
-                    f"Columns not found in '{resolved_name}': {missing_cols}\n"
-                    f"Available columns: {list(df.columns)}"
-                )
-            df = df[display_cols]
+            missing = set(display_cols) - set(df.columns)
 
-        max_rows = len(df)
+            if missing:
+                raise ValueError(f"Columns not found: {sorted(missing)}")
+
+            df = df[display_cols]
 
         if num_rows:
             df = df.head(num_rows)
 
-        df = self._map_dataframe(df, lambda x: self._truncate_cell(x, max_chars=80))
-        df.attrs["max_rows"] = max_rows
+        df = self._map_dataframe(
+            df, lambda value: self._truncate_cell(value, max_chars=80)
+        )
 
+        df.attrs["max_rows"] = max_rows
         return df
 
-
     def summary(self, table_name=None, **kwargs):
+        """Return summaries of cached tables."""
         if not self._loaded:
             return pd.DataFrame()
 
-        if table_name:
-            resolved_name = self._resolve_table_name(table_name)
-            table = self._cache.get(resolved_name)
+        names = (
+            [self._resolve_table_name(table_name)]
+            if table_name
+            else self.list(collection=True)
+        )
 
-            if table is None:
-                raise ValueError(f"Table '{resolved_name}' not found.")
+        summaries = []
 
-            df = pd.DataFrame(table)
+        for name in names:
+            df = self.get_table(name)
 
-            return pd.DataFrame(
-                [
-                    {
-                        "table_name": resolved_name,
-                        "num_rows": len(df),
-                        "num_columns": len(df.columns),
-                        "columns": list(df.columns),
-                    }
-                ]
-            )
-
-        table_names = []
-        summary_dfs = []
-
-        for name, table in self._cache.items():
-            df = pd.DataFrame(table)
-
-            summary_dict = {
+            summaries.append(pd.DataFrame([{
                 "table_name": name,
                 "num_rows": len(df),
                 "num_columns": len(df.columns),
                 "columns": list(df.columns),
-            }
+            }]))
 
-            table_names.append(name)
-            summary_dfs.append(pd.DataFrame([summary_dict]))
-
-        return [table_names] + summary_dfs
-
+        return summaries[0] if table_name else [names] + summaries
 
     def close(self):
-        if hasattr(self, "session"):
-            self.session.close()
+        """Close the session and clear cached data."""
 
-        self._cache = OrderedDict()
-        self.tables = self._cache
-        self.raw_records = []
-        self.last_search_response = None
-        self.last_request_params = None
-        self.params = {}
+        self.session.close()
+        self._cache.clear()
         self._loaded = False
-
 
     # ------------------------------------------------------------------
     # Zenodo request helpers
     # ------------------------------------------------------------------
 
     def _request(self, url, params=None):
-        response = self.session.get(
+        """Retrieve and decode a Zenodo API response."""
+
+        with self.session.get(
             url,
             params=params,
             timeout=self.timeout,
             verify=self.verify_ssl,
-        )
-        response.raise_for_status()
+        ) as response:
 
-        try:
-            return response.json()
-        except ValueError as exc:
-            raise ValueError(f"Zenodo response was not valid JSON: {url}") from exc
+            response.raise_for_status()
 
-    def _load_initial_data(self, params):
-        self._validate_params(params)
+            try:
+                return response.json()
 
-        self._initialize_empty_tables()
+            except ValueError as exc:
+                raise ValueError(
+                    f"Zenodo response was not valid JSON: {url}"
+                ) from exc
 
-        records = self._records_from_params(params)
-        self.raw_records = records
-
-        dataset_rows, resource_rows = self._extract_tables(records)
-
-        self._cache["datasets"] = self._rows_to_table_with_columns(
-            dataset_rows,
-            self.DATASET_COLUMNS,
-        )
-        self._cache["resources"] = self._rows_to_table_with_columns(
-            resource_rows,
-            self.RESOURCE_COLUMNS,
-        )
-
-        self.tables = self._cache
-        self._loaded = True
 
     def _records_from_params(self, params):
+        """Retrieve records using identifiers or search parameters."""
+
         records = []
 
-        record_ids = self._get_param_values(
-            params,
-            ["record_id", "recordId", "recordID"],
-        )
+        record_ids = self._get_param_values(params, self.RECORD_ID_KEYS)
 
         if record_ids:
+
             for record_id in record_ids:
+
                 normalized = self.normalize_record_id(record_id)
+
                 if not normalized:
                     raise ValueError(
                         f"Invalid Zenodo record_id: {record_id}. "
                         "Zenodo record IDs must be numeric."
                     )
 
-                rec = self._lookup_record(normalized)
-                if rec:
-                    records.append(rec)
+                record = self._lookup_record(normalized)
+
+                if record is not None:
+                    records.append(record)
 
             return records
 
-        dois = self._get_param_values(params, ["doi", "DOI"])
+        dois = self._get_param_values(params, self.DOI_KEYS)
 
         if dois:
+
             for doi_value in dois:
+
                 doi = self.normalize_doi(doi_value)
+
                 if not doi:
                     raise ValueError(
-                        f"Invalid DOI: {doi_value}. "
-                        "Expected a DOI such as '10.5281/zenodo.16537543'."
+                        f"Invalid DOI: {doi_value}."
                     )
 
                 record_id = self.extract_record_id_from_doi(doi)
 
                 if record_id:
-                    rec = self._lookup_record(record_id)
 
-                    if rec:
-                        md = rec.get("metadata", {}) or {}
-                        returned_doi = self.normalize_doi(md.get("doi"))
+                    record = self._lookup_record(record_id)
+
+                    if record:
+
+                        metadata = record.get("metadata", {}) or {}
+
+                        returned_doi = self.normalize_doi(metadata.get("doi"))
 
                         if self.dois_equal(doi, returned_doi):
-                            records.append(rec)
 
-                    continue
+                            records.append(record)
 
-                matches = self._search_by_exact_doi(doi)
-                records.extend(matches)
+                            continue
+
+                records.extend(
+                    self._search_by_exact_doi(doi)
+                )
 
             return records
 
@@ -990,79 +857,72 @@ class Zenodo(Webserver):
     def _get_param_values(params, names):
         for name in names:
             value = params.get(name)
+
             if value is not None:
-                if isinstance(value, list):
-                    return value
-                return [value]
+                return value if isinstance(value, list) else [value]
 
         return []
 
     def _lookup_record(self, record_id):
-        url = f"{self.records_api}/{record_id}"
-
-        self.last_request_params = {
-            "mode": "record_lookup",
-            "record_id": record_id,
-            "url": url,
-        }
-
+        """Retrieve a Zenodo record by ID."""
         try:
-            return self._request(url)
-        except requests.HTTPError as exc:
-            response = exc.response
+            return self._request(f"{self.records_api}/{record_id}")
 
-            if response is not None and response.status_code == 404:
+        except requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code == 404:
                 return None
 
             raise
-        except requests.RequestException:
-            return None
 
     def _search_by_exact_doi(self, doi):
-        request_params = {
-            "q": f'doi:"{doi}"',
-            "size": 5,
-            "page": 1,
-        }
-
-        self.last_request_params = request_params
-
-        try:
-            data = self._request(self.records_api, params=request_params)
-            self.last_search_response = data
-        except requests.RequestException:
-            return []
+        """Search Zenodo for an exact record DOI."""
+        data = self._request(
+            self.records_api,
+            params={"q": f'doi:"{doi}"', "size": 5, "page": 1},
+        )
 
         hits = data.get("hits", {}).get("hits", [])
-        matches = []
 
-        for rec in hits:
-            md = rec.get("metadata", {}) or {}
-            returned_doi = self.normalize_doi(md.get("doi"))
-
-            if self.dois_equal(doi, returned_doi):
-                matches.append(rec)
-
-        return matches
+        return [
+            record for record in hits
+            if self.dois_equal(
+                doi, (record.get("metadata") or {}).get("doi")
+            )
+        ]
 
     def _search_records(self, params):
-        self._validate_params(params)
+        """Retrieve Zenodo records matching search parameters."""
 
         try:
-            limit = int(params.get("limit", params.get("size", 25)))
-            page = int(params.get("page", 1))
+
+            limit = int(
+                params.get(
+                    "limit",
+                    params.get("size", 25),
+                )
+            )
+
+            page = int(
+                params.get("page", 1)
+            )
+
         except (TypeError, ValueError) as exc:
+
             raise ValueError(
-                "Zenodo 'limit', 'size', and 'page' must be integers."
+                "Zenodo limit, size, and page must be integers."
             ) from exc
 
         if limit < 1:
-            raise ValueError("Zenodo 'limit' or 'size' must be greater than 0.")
+            raise ValueError(
+                "Zenodo limit must be greater than zero."
+            )
 
         if page < 1:
-            raise ValueError("Zenodo 'page' must be greater than 0.")
+            raise ValueError(
+                "Zenodo page must be greater than zero."
+            )
 
-        q = params.get("q") or self._build_search_query(params)
+        q = self._build_search_query(params)
 
         if not q:
             return []
@@ -1074,59 +934,131 @@ class Zenodo(Webserver):
         }
 
         if params.get("sort"):
+
             request_params["sort"] = params["sort"]
 
-        self.last_request_params = request_params
-
-        data = self._request(self.records_api, params=request_params)
-        self.last_search_response = data
+        data = self._request(
+            self.records_api,
+            params=request_params,
+        )
 
         return data.get("hits", {}).get("hits", [])
 
-    def _validate_params(self, params):
-        unsupported = set(params.keys()) - self.SUPPORTED_PARAMS
+    def _validate_params(self, params, return_type="datasets"):
+        """Validate Zenodo dictionary-query parameters."""
+        if return_type not in ("datasets", "resources"):
+            raise ValueError(
+                "return_type must be 'datasets' or 'resources'."
+            )
 
+        unsupported = set(params) - self.SUPPORTED_PARAMS
         if unsupported:
             raise ValueError(
-                f"Unsupported Zenodo search params: {sorted(unsupported)}. "
-                f"Supported params: {sorted(self.SUPPORTED_PARAMS)}"
+                f"Unsupported Zenodo search params: {sorted(unsupported)}"
+            )
+
+        for aliases in (self.RECORD_ID_KEYS, self.DOI_KEYS):
+            supplied = [key for key in aliases if key in params]
+
+            if len(supplied) > 1:
+                raise ValueError(
+                    f"Use only one identifier alias: {supplied}"
+                )
+
+            for key in supplied:
+                if params[key] in (None, "", []):
+                    raise ValueError(f"{key} cannot be empty.")
+
+        record_ids = self._get_param_values(params, self.RECORD_ID_KEYS)
+        dois = self._get_param_values(params, self.DOI_KEYS)
+
+        has_identifier = bool(record_ids or dois)
+        has_search = any(params.get(key) for key in self.SEARCH_KEYS)
+
+        if record_ids and dois:
+            raise ValueError("Provide either record_id or doi, not both.")
+
+        if has_identifier and has_search:
+            raise ValueError(
+                "Identifier lookup and search filters must be separate."
+            )
+
+        if not has_identifier and not has_search:
+            raise ValueError("Provide a record_id, doi, or search query.")
+
+        if return_type == "resources" and not has_identifier:
+            raise ValueError(
+                "Resource queries require a record_id or doi."
+            )
+
+        if params.get("q") and params.get("keywords"):
+            raise ValueError("Use either q or keywords, not both.")
+
+        if "limit" in params and "size" in params:
+            if params["limit"] != params["size"]:
+                raise ValueError("limit and size must agree.")
+
+        if has_identifier and any(
+            key in params for key in ("limit", "size", "page", "sort")
+        ):
+            raise ValueError(
+                "Pagination and sorting apply only to search queries."
             )
 
     def _build_search_query(self, params):
+        """Construct a Zenodo API search expression."""
         clauses = []
 
-        keywords = params.get("keywords")
-        if keywords:
-            clauses.append(str(keywords))
+        if params.get("q") and params.get("keywords"):
+            raise ValueError("Use either q or keywords, not both.")
 
-        communities = params.get("communities")
-        if communities:
-            clauses.append(f"communities:{communities}")
+        search = params.get("q") or params.get("keywords")
+        if search:
+            clauses.append(str(search))
 
-        resource_type = params.get("resource_type")
-        if resource_type:
-            clauses.append(f"resource_type.type:{resource_type}")
+        fields = {
+            "communities": "communities",
+            "resource_type": "resource_type.type",
+            "access_right": "access_right",
+        }
 
-        access_right = params.get("access_right")
-        if access_right:
-            clauses.append(f"access_right:{access_right}")
+        for parameter, field in fields.items():
+            if params.get(parameter):
+                clauses.append(f"{field}:{params[parameter]}")
 
         if not clauses:
             return None
 
-        return " AND ".join(clauses)
+        if len(clauses) == 1:
+            return clauses[0]
+
+        return " AND ".join(f"({clause})" for clause in clauses)
 
     # ------------------------------------------------------------------
     # Table extraction
     # ------------------------------------------------------------------
 
-    def _extract_tables(self, records):
-        dataset_rows = []
-        resource_rows = []
+    def _extract_tables(
+        self,
+        records,
+        params,
+        return_type="datasets",
+    ):
+        """
+        Extract Zenodo dataset or resource rows.
 
-        query_source = self._query_source_label()
+        Dataset queries inspect advertised file metadata without
+        validating individual download URLs.
+
+        Resource queries validate file URLs before returning rows.
+        """
+
+        rows = []
+
+        query_source = self._query_source_label(params)
 
         for rec in records:
+
             md = rec.get("metadata", {}) or {}
             links = rec.get("links", {}) or {}
 
@@ -1135,38 +1067,63 @@ class Zenodo(Webserver):
                 if rec.get("id") is not None
                 else None
             )
+
             concept_record_id = (
                 str(rec.get("conceptrecid"))
                 if rec.get("conceptrecid") is not None
                 else None
             )
 
-            doi = self.normalize_doi(md.get("doi"))
-            concept_doi = self.normalize_doi(md.get("conceptdoi"))
-
             title = md.get("title") or f"zenodo_{record_id}"
+
+            if return_type == "resources":
+                rows.extend(
+                    self._extract_resource_rows(
+                        rec=rec,
+                        record_id=record_id,
+                        title=title,
+                        md=md,
+                    )
+                )
+                continue
+
+            doi = self.normalize_doi(md.get("doi"))
+
+            concept_doi = self.normalize_doi(
+                md.get("conceptdoi")
+            )
 
             landing_page = (
                 links.get("self_html")
                 or links.get("html")
-                or (f"{self.base_url}/records/{record_id}" if record_id else None)
+                or (
+                    f"{self.base_url}/records/{record_id}"
+                    if record_id else None
+                )
             )
 
             metadata_url = (
                 links.get("self")
-                or (f"{self.records_api}/{record_id}" if record_id else None)
+                or (
+                    f"{self.records_api}/{record_id}"
+                    if record_id else None
+                )
             )
 
-            file_rows, file_exts = self._extract_resource_rows(
-                rec=rec,
-                record_id=record_id,
-                title=title,
-                md=md,
-            )
+            files = rec.get("files", []) or []
 
-            resource_rows.extend(file_rows)
+            file_exts = []
 
-            dataset_rows.append(
+            for file_obj in files:
+
+                extension = self.get_file_ext(
+                    file_obj.get("key")
+                )
+
+                if extension:
+                    file_exts.append(extension)
+
+            rows.append(
                 {
                     "dataset_id": record_id,
                     "concept_record_id": concept_record_id,
@@ -1177,17 +1134,29 @@ class Zenodo(Webserver):
                     "source_repository": "Zenodo",
                     "landing_page": landing_page,
                     "metadata_url": metadata_url,
-                    "publication_date": md.get("publication_date"),
-                    "resource_type": md.get("resource_type"),
-                    "access_right": md.get("access_right"),
+                    "publication_date": md.get(
+                        "publication_date"
+                    ),
+                    "resource_type": md.get(
+                        "resource_type"
+                    ),
+                    "access_right": md.get(
+                        "access_right"
+                    ),
                     "license": md.get("license"),
                     "creators": md.get("creators"),
                     "keywords": md.get("keywords"),
                     "version": md.get("version"),
                     "communities": md.get("communities"),
-                    "resource_count": len(file_rows),
-                    "usability_label": self.classify_usability(file_exts),
-                    "api_status": "ok" if file_rows else "ok_no_files",
+                    "resource_count": len(files),
+                    "usability_label": self.classify_usability(
+                        file_exts
+                    ),
+                    "api_status": (
+                        "ok"
+                        if files
+                        else "ok_no_files"
+                    ),
                     "query_source": query_source,
                     "raw_metadata": self._json_or_none(
                         {
@@ -1197,7 +1166,9 @@ class Zenodo(Webserver):
                             "conceptdoi": md.get("conceptdoi"),
                             "title": md.get("title"),
                             "description": md.get("description"),
-                            "publication_date": md.get("publication_date"),
+                            "publication_date": md.get(
+                                "publication_date"
+                            ),
                             "resource_type": md.get("resource_type"),
                             "access_right": md.get("access_right"),
                             "creators": md.get("creators"),
@@ -1212,185 +1183,186 @@ class Zenodo(Webserver):
                 }
             )
 
-        return dataset_rows, resource_rows
+        return rows
 
     def _extract_resource_rows(self, rec, record_id, title, md):
-        files = rec.get("files", []) or []
+        """Extract resources with validated download URLs."""
         rows = []
-        file_exts = []
 
-        for idx, file_obj in enumerate(files, start=1):
-            file_links = file_obj.get("links", {}) or {}
-            file_url = file_links.get("self")
+        for idx, file_obj in enumerate(rec.get("files") or [], start=1):
+            file_links = file_obj.get("links") or {}
+
+            file_url = (
+                file_links.get("content")
+                or file_links.get("download")
+                or file_links.get("self")
+            )
+
+            if not isinstance(file_url, str) or not file_url.strip():
+                continue
+
+            url_valid, _, _ = self._url_exists(file_url)
+
+            if url_valid is not True:
+                continue
 
             label = file_obj.get("key")
-            extension = self.get_file_ext(label or file_url)
 
-            if extension:
-                file_exts.append(extension)
+            rows.append({
+                "resource_id": f"{record_id}:{idx}",
+                "dataset_id": record_id,
+                "source_repository": "Zenodo",
+                "dataset_title": title,
+                "name": label,
+                "download_url": file_url,
+                "format": self.get_file_ext(label or file_url),
+                "size": file_obj.get("size"),
+                "checksum": file_obj.get("checksum"),
+                "mimetype": file_obj.get("mimetype"),
+                "resource_type": md.get("resource_type"),
+                "source": "zenodo.files[]",
+                "url_valid": True,
+                "raw_metadata": self._json_or_none(file_obj),
+            })
 
-            url_valid = None
-
-            if self.validate_resource_urls and file_url:
-                url_valid, _status_code, _content_type = self._url_exists(file_url)
-
-                if url_valid is False:
-                    continue
-
-            rows.append(
-                {
-                    "resource_id": f"{record_id}:{idx}",
-                    "dataset_id": record_id,
-                    "source_repository": "Zenodo",
-                    "dataset_title": title,
-                    "name": label,
-                    "download_url": file_url,
-                    "format": extension,
-                    "size": file_obj.get("size"),
-                    "checksum": file_obj.get("checksum"),
-                    "mimetype": file_obj.get("mimetype"),
-                    "resource_type": md.get("resource_type"),
-                    "source": "zenodo.files[]",
-                    "url_valid": url_valid,
-                    "raw_metadata": self._json_or_none(file_obj),
-                }
-            )
-
-        return rows, file_exts
+        return rows
 
     def _url_exists(self, url):
+        """
+        Validate a Zenodo file URL without downloading the
+        complete file.
+
+        Returns
+        -------
+        tuple
+            URL validity, HTTP status code, content type.
+        """
+
+        if not isinstance(url, str) or not url.strip():
+            return False, None, None
+
+        parsed = urlparse(url)
+        repository = urlparse(self.base_url)
+
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc != repository.netloc
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            return False, None, None
+
         try:
-            response = self.session.head(
+
+            with self.session.head(
                 url,
-                allow_redirects=True,
+                allow_redirects=False,
                 timeout=self.timeout,
                 verify=self.verify_ssl,
-            )
+            ) as response:
 
-            if response.status_code == 405:
-                response = self.session.get(
-                    url,
-                    stream=True,
-                    allow_redirects=True,
-                    timeout=self.timeout,
-                    verify=self.verify_ssl,
+                status_code = response.status_code
+
+                content_type = response.headers.get(
+                    "content-type"
                 )
 
-            exists = 200 <= response.status_code < 400
-            status_code = response.status_code
-            content_type = response.headers.get("content-type")
-            response.close()
+            if status_code in {405, 501}:
 
-            return exists, status_code, content_type
+                with self.session.get(
+                    url,
+                    stream=True,
+                    allow_redirects=False,
+                    timeout=self.timeout,
+                    verify=self.verify_ssl,
+                ) as response:
 
-        except Exception:
+                    status_code = response.status_code
+
+                    content_type = response.headers.get(
+                        "content-type"
+                    )
+
+            return (
+                200 <= status_code < 300,
+                status_code,
+                content_type,
+            )
+
+        except requests.RequestException:
+
             return None, None, None
 
     # ------------------------------------------------------------------
     # Find helper methods
     # ------------------------------------------------------------------
 
-    def _row_to_value_object(self, table_name, row_num, row, value_type="row"):
-        val = self.ValueObject()
-        val.t_name = table_name
-        val.c_name = list(row.keys())
-        val.row_num = row_num
-        val.value = row
-        val.type = value_type
-        return val
+    @staticmethod
+    def _parse_value(value, numeric=False):
+        """Decode a relational operand, preserving text identifiers."""
+        value = value.strip()
 
-    
+        if len(value) >= 2 and value[0] in ("'", '"'):
+            if value[-1] != value[0]:
+                raise ValueError("Unmatched quote in relational value.")
+
+            quote = value[0]
+            value = value[1:-1].replace(quote * 2, quote)
+
+        if not numeric:
+            return value
+
+        try:
+            return int(value)
+        except ValueError:
+            try:
+                return float(value)
+            except ValueError as exc:
+                raise ValueError("Expected a numeric value.") from exc
+
     def _parse_relation(self, relation):
-        """
-        Parse relation string into operator and value.
+        """Convert a DSI relation into an operator and operand."""
+        if not isinstance(relation, str):
+            raise TypeError("Relation must be a string.")
 
-        Examples:
-        '> 5' -> ('>', 5)
-        '<= 10' -> ('<=', 10)
-        '== 3' -> ('==', 3)
-        "(2, 5)" -> ('range', (2, 5))
-        "~~ 'climate'" -> ('contains', 'climate')
-        """
         relation = relation.strip()
-
-        if relation.startswith(">="):
-            return ">=", self._parse_value(relation[2:])
-
-        if relation.startswith("<="):
-            return "<=", self._parse_value(relation[2:])
-
-        if relation.startswith("=="):
-            return "==", self._parse_value(relation[2:])
-
-        if relation.startswith("!="):
-            return "!=", self._parse_value(relation[2:])
-
-        if relation.startswith("~~"):
-            return "contains", self._parse_value(relation[2:])
-
-        if relation.startswith(">"):
-            return ">", self._parse_value(relation[1:])
-
-        if relation.startswith("<"):
-            return "<", self._parse_value(relation[1:])
-
-        if relation.startswith("="):
-            return "==", self._parse_value(relation[1:])
-
-        if relation.startswith("~"):
-            return "contains", self._parse_value(relation[1:])
 
         if relation.startswith("(") and relation.endswith(")"):
             parts = relation[1:-1].split(",")
 
-            if len(parts) == 2:
-                return "range", (
-                    self._parse_value(parts[0]),
-                    self._parse_value(parts[1]),
-                )
+            if len(parts) != 2:
+                raise ValueError("Range requires two numeric bounds.")
 
-        raise ValueError(f"Unknown relation format: {relation}")
-
-    @staticmethod
-    def _evaluate_relation(series, op, target_value):
-        if op in {"~", "~~"}:
-            return series.fillna("").astype(str).str.contains(
-                str(target_value),
-                case=False,
-                na=False,
-                regex=False,
+            lower, upper = (
+                self._parse_value(part, numeric=True)
+                for part in parts
             )
 
-        numeric_series = pd.to_numeric(series, errors="coerce")
-        numeric_target = pd.to_numeric(
-            pd.Series([target_value]),
-            errors="coerce",
-        ).iloc[0]
+            if lower > upper:
+                raise ValueError("Range lower bound cannot exceed upper bound.")
 
-        use_numeric = pd.notna(numeric_target) and numeric_series.notna().any()
+            return "range", (lower, upper)
 
-        if use_numeric and op in {">", "<", ">=", "<=", "=", "==", "!="}:
-            comparisons = {
-                ">": numeric_series > numeric_target,
-                "<": numeric_series < numeric_target,
-                ">=": numeric_series >= numeric_target,
-                "<=": numeric_series <= numeric_target,
-                "=": numeric_series == numeric_target,
-                "==": numeric_series == numeric_target,
-                "!=": numeric_series != numeric_target,
-            }
-            return comparisons[op].fillna(False)
+        for operator in sorted(self.operators, key=len, reverse=True):
+            if relation.startswith(operator):
+                operand = relation[len(operator):].strip()
 
-        string_series = series.fillna("").astype(str)
-        target = str(target_value)
+                if not operand:
+                    raise ValueError(f"Missing value for operator {operator}")
 
-        if op in {"=", "=="}:
-            return string_series.str.lower() == target.lower()
+                value = self._parse_value(
+                    operand,
+                    numeric=operator in {">", "<", ">=", "<="},
+                )
 
-        if op == "!=":
-            return string_series.str.lower() != target.lower()
+                if operator == "=":
+                    operator = "=="
+                elif operator in {"~", "~~"}:
+                    operator = "contains"
 
-        return pd.Series([False] * len(series), index=series.index)
+                return operator, value
+
+        raise ValueError(f"Unknown relation format: {relation}")
 
     # ------------------------------------------------------------------
     # Normalization / utility helpers
@@ -1547,20 +1519,21 @@ class Zenodo(Webserver):
     def dois_equal(self, a, b):
         return self.normalize_doi(a) == self.normalize_doi(b)
 
-    def _query_source_label(self):
-        if not self.params:
+    def _query_source_label(self, params):
+        """Identify the source of the current query."""
+        if not params:
             return None
 
-        if any(key in self.params for key in ["record_id", "recordId", "recordID"]):
+        if any(key in params for key in self.RECORD_ID_KEYS):
             return "record_id"
 
-        if any(key in self.params for key in ["doi", "DOI"]):
+        if any(key in params for key in self.DOI_KEYS):
             return "doi"
 
-        if "q" in self.params:
+        if "q" in params:
             return "q"
 
-        if "keywords" in self.params:
+        if "keywords" in params:
             return "keywords"
 
         return "params"
@@ -1574,14 +1547,13 @@ class Zenodo(Webserver):
             f"Table '{table_name}' not found. Available tables: {available}"
         )
 
-    def _rows_to_table_with_columns(self, rows, columns):
-        table = OrderedDict({col: [] for col in columns})
-
-        for row in rows:
-            for col in columns:
-                table[col].append(row.get(col))
-
-        return table
+    @staticmethod
+    def _rows_to_table_with_columns(rows, columns):
+        """Convert rows into a column-oriented OrderedDict."""
+        return OrderedDict(
+            (column, [row.get(column) for row in rows])
+            for column in columns
+        )
 
     def get_tables(self):
         return self._cache
@@ -1593,64 +1565,67 @@ class Zenodo(Webserver):
         }
 
 
-    def validate_urls(self, table_name="resources", url_column="download_url", **kwargs):
-        rows = self.get_table(table_name)
+    def validate_urls(
+        self,
+        table_name="resources",
+        url_column="download_url",
+        **kwargs,
+    ):
+        """Revalidate URLs in an existing cached table."""
+
+        df = self.get_table(table_name)
+
+        if url_column not in df.columns:
+
+            raise ValueError(
+                f"Column '{url_column}' not found "
+                f"in table '{table_name}'."
+            )
+
         results = []
         valid_list = []
 
-        for idx, row in rows.iterrows():
+        for idx, row in df.iterrows():
+
             url = row.get(url_column)
-            is_valid = False
-            status_code = None
-            error = None
-            method_used = None
 
-            try:
-                if not isinstance(url, str) or not url.strip():
-                    error = "missing_url"
-                else:
-                    response = self.session.head(
-                        url,
-                        allow_redirects=True,
-                        timeout=self.timeout,
-                        verify=self.verify_ssl,
-                    )
-                    status_code = response.status_code
-                    method_used = "HEAD"
+            is_valid, status_code, content_type = (
+                self._url_exists(url)
+            )
 
-                    if not (200 <= status_code < 400):
-                        response = self.session.get(
-                            url,
-                            stream=True,
-                            allow_redirects=True,
-                            timeout=self.timeout,
-                            verify=self.verify_ssl,
-                        )
-                        status_code = response.status_code
-                        method_used = "GET_STREAM"
+            valid_list.append(is_valid is True)
 
-                    is_valid = 200 <= status_code < 400
-                    response.close()
+            if not isinstance(url, str) or not url.strip():
+                error = "missing_url"
 
-            except Exception as exc:
-                error = str(exc)
+            elif is_valid is None:
+                error = "validation_unavailable"
 
-            valid_list.append(is_valid)
+            elif is_valid is False:
+                error = "url_not_validated"
+
+            else:
+                error = None
 
             results.append(
                 {
-                    "row_num": idx,
+                    "row_num": int(idx) + 1,
                     "table_name": table_name,
                     "url": url,
-                    "is_valid": is_valid,
+                    "is_valid": is_valid is True,
                     "status_code": status_code,
-                    "method_used": method_used,
+                    "content_type": content_type,
                     "error": error,
                 }
             )
 
-        if table_name == "resources" and "url_valid" in self.tables.get("resources", {}):
-            self.tables["resources"]["url_valid"] = valid_list
+        if (
+            table_name == "resources"
+            and url_column == "download_url"
+            and "url_valid" in self._cache[table_name]
+        ):
+
+            self._cache[table_name]["url_valid"] = valid_list
 
         return results
 
