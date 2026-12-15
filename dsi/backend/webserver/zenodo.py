@@ -50,46 +50,16 @@ from __future__ import annotations
 import json
 import os
 import re
-import ssl
 from collections import OrderedDict
+from textwrap import dedent
 from urllib.parse import urlparse
 
 import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter
-from urllib3.poolmanager import PoolManager
 from urllib3.util.retry import Retry
 
-try:
-    import truststore
-except ImportError:
-    truststore = None
-
 from dsi.backend.webserver import Webserver
-
-
-class TruststoreAdapter(HTTPAdapter):
-    """
-    Optional TLS adapter for environments that prefer OS trust stores.
-    """
-
-    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
-        if truststore is None:
-            return super().init_poolmanager(
-                connections,
-                maxsize,
-                block=block,
-                **pool_kwargs,
-            )
-
-        ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        self.poolmanager = PoolManager(
-            num_pools=connections,
-            maxsize=maxsize,
-            block=block,
-            ssl_context=ctx,
-            **pool_kwargs,
-        )
 
 
 class Zenodo(Webserver):
@@ -176,19 +146,13 @@ class Zenodo(Webserver):
         "raw_metadata",
     ]
 
-    def __init__(self, url=None, **kwargs) -> None:
+
+    def __init__(self, **kwargs) -> None:
         """Open and validate a Zenodo connection with an empty cache."""
-        self.base_url = (url or self.DEFAULT_URL).rstrip("/")
-        parsed = urlparse(self.base_url)
-
-        if parsed.scheme != "https" or not parsed.netloc:
-            raise ValueError("Invalid Zenodo base URL")
-
+        self.base_url = self.DEFAULT_URL
         self.records_api = f"{self.base_url}/api/records"
         self.timeout = 60
         self.verify_ssl = True
-        self.use_truststore = kwargs.get("use_truststore", False)
-        self.only_validate = kwargs.get("only_validate", False)
         self.validate_error_msg = None
 
         self.headers = {
@@ -202,25 +166,20 @@ class Zenodo(Webserver):
 
         self.session = self._create_session(retries=3)
         self._cache = OrderedDict()
-        self._loaded = False
 
-        try:
-            if not self.validate_connection():
-                raise ConnectionError(
-                    self.validate_error_msg
-                    or "Validating Zenodo connection failed."
-                )
-        except Exception:
+        if not self.validate_connection():
             self.session.close()
-            raise
-
-        self._loaded = not self.only_validate
+            raise ConnectionError(
+                self.validate_error_msg
+                or "Validating Zenodo connection failed."
+            )
 
     # ------------------------------------------------------------------
     # Setup helpers
     # ------------------------------------------------------------------
 
     def _create_session(self, retries):
+        """Create an HTTP session with retry handling."""
         session = requests.Session()
         session.headers.update(self.headers)
 
@@ -234,11 +193,7 @@ class Zenodo(Webserver):
             allowed_methods=("GET", "HEAD"),
         )
 
-        if self.use_truststore:
-            adapter = TruststoreAdapter(max_retries=retry_strategy)
-        else:
-            adapter = HTTPAdapter(max_retries=retry_strategy)
-
+        adapter = HTTPAdapter(max_retries=retry_strategy)
         session.mount("https://", adapter)
         session.mount("http://", adapter)
 
@@ -286,11 +241,13 @@ class Zenodo(Webserver):
             )
             return False
 
+
     def ingest_artifacts(self, artifacts, **kwargs) -> None:
         """
         Zenodo is read-only.
         """
         raise NotImplementedError("Zenodo backend is read-only.")
+
 
     def query_artifacts(self, query, **kwargs):
         """Retrieve one remote table or search existing cached tables.
@@ -300,9 +257,6 @@ class Zenodo(Webserver):
 
         String queries search cached data and return ValueObjects.
         """
-        if not self._loaded:
-            raise RuntimeError("Zenodo backend is not open.")
-
         if not (
             isinstance(query, dict)
             or (isinstance(query, str) and query.strip())
@@ -324,7 +278,9 @@ class Zenodo(Webserver):
                 matches = self.find_relation(column_name, relation)
 
             if not matches:
-                print(f"WARNING: No cached values matched the query: {query}")
+                print(
+                    f"WARNING: No cached values matched the query: {query}"
+                )
 
             return matches
 
@@ -345,20 +301,27 @@ class Zenodo(Webserver):
         dataframe = pd.DataFrame(table)
         dataframe.attrs["table_name"] = return_type
 
-        self._cache[return_type] = table
+        if return_type == "resources":
+            url_checks = self.validate_urls(dataframe)
+            valid_rows = [check["is_valid"] for check in url_checks]
 
+            dataframe = dataframe.loc[valid_rows].copy()
+            dataframe["url_valid"] = True
+            dataframe.reset_index(drop=True, inplace=True)
+            dataframe.attrs["table_name"] = return_type
+
+            table = OrderedDict(
+                (column, dataframe[column].tolist())
+                for column in columns
+            )
+
+        self._cache[return_type] = table
         return dataframe
 
+
     def get_table(self, table_name, dict_return=False, **kwargs):
-        """
-        Return a cached table as a DataFrame or OrderedDict.
-        """
-
-        if not self._loaded:
-            raise RuntimeError("Zenodo backend is not open.")
-
+        """Return a cached table as a DataFrame or OrderedDict."""
         table_name = self._resolve_table_name(table_name)
-
         table = self._cache[table_name]
 
         if dict_return:
@@ -374,59 +337,146 @@ class Zenodo(Webserver):
 
     def get_schema(self):
         """Describe supported Zenodo queries and cached results."""
-        return """
-Zenodo Webserver query guide
+        return dedent("""
+            Zenodo Webserver Query Guide
+            ===========================
 
-Dictionary input makes an API request to Zenodo.
+            Initialization
+            --------------
+            Zenodo() opens an HTTP session, validates the Zenodo API
+            connection, and initializes an empty OrderedDict cache.
 
-Tier 1 - datasets (default):
-    {"keywords": "climate", "limit": 5}
-    {"record_id": "16537543"}
-    {"doi": "10.5281/zenodo.16537543"}
+            No datasets or resources are retrieved during initialization.
 
-Tier 2 - resources:
-    {"record_id": "16537543", "return_type": "resources"}
-    {"doi": "10.5281/zenodo.16537543", "return_type": "resources"}
+            Dictionary input: remote API queries
+            ------------------------------------
+            Dictionary queries retrieve data from the Zenodo Records API.
+            Each query returns one pandas DataFrame and updates the
+            corresponding table in the in-memory cache.
 
-Record IDs and DOIs may also be provided as lists.
+            Tier 1 - Dataset discovery and metadata retrieval
+            ------------------------------------------------
+            Use Tier 1 to discover research datasets or retrieve metadata
+            for specific Zenodo records.
 
-Search parameters:
-    keywords, q, communities, resource_type, access_right
+            Tier 1 uses return_type="datasets", which is the default when return_type is not specified.
 
-Pagination:
-    limit, size, page, sort
+            Supported search filters:
+                keywords, q, communities, resource_type, access_right
 
-The default search limit is 25.
+            Pagination and sorting:
+                limit, size, page, sort
 
-Dictionary queries return one pandas DataFrame and update
-the corresponding OrderedDict cache.
+            The default search limit is 25 records.
+            Record IDs and DOIs may be supplied individually or as lists.
+            Use either record_id or doi, not both in the same query.
 
-The cached table name is available in result.attrs["table_name"].
+            Identifier lookups must be separate from keyword searches,
+            search filters, pagination, and sorting.
 
-Tier 1 resource_count represents advertised files before validation.
-Tier 2 returns only positively validated file URLs.
+            Examples:
 
-String input searches existing cached tables without API requests.
+                {"keywords": "climate", "limit": 5}
 
-Examples:
-    "climate"
-    "resource_count >= 2"
-    "format = csv"
-    "title ~~ climate"
-    "size (100, 2000)"
+                {"record_id": "16537543"}
 
-Operators: =, ==, !=, >, <, >=, <=, ~, ~~, ()
+                {"doi": "10.5281/zenodo.16537543"}
 
-Use single quotes for quoted relational values.
-String queries return lists of DSI ValueObjects.
-Row numbers are one-indexed.
+            Returns:
+                A DataFrame containing dataset-level metadata, including
+                record IDs, DOIs, titles, descriptions, publication dates,
+                access rights, resource counts, and landing-page URLs.
 
-Repeated dictionary queries replace the corresponding cached
-table while preserving other cached tables.
+            Cache:
+                datasets
 
-Use list(), get_table(), display(), and summary() to inspect
-cached data. Use close() to release the connection.
-""".strip()
+            Tier 1 does not validate individual file download URLs.
+            resource_count represents the number of files advertised
+            in the record metadata before URL validation.
+
+            Tier 2 - Resource discovery and URL validation
+            ----------------------------------------------
+            Use Tier 2 after selecting one or more records from Tier 1,
+            or when their record IDs or DOIs are already known.
+
+            Tier 2 requires a record_id or doi and the explicit
+            return_type="resources" parameter.
+
+            Examples:
+
+                {"record_id": "16537543",
+                 "return_type": "resources"}
+
+                {"doi": "10.5281/zenodo.16537543",
+                 "return_type": "resources"}
+
+                {"record_id": ["16537543", "16537544"],
+                 "return_type": "resources"}
+
+            Returns:
+                A DataFrame containing file-level metadata, including
+                resource IDs, dataset IDs, file names, formats, sizes,
+                checksums, and validated download URLs.
+
+            Cache:
+                resources
+
+            Candidate file URLs are automatically checked through
+            validate_urls() before the resource table is returned
+            and cached.
+
+            Only successfully validated URLs are included.
+            Missing, unavailable, and unverified URLs are excluded.
+
+            Tier 2 returns download pointers and file metadata.
+            It does not download the complete files.
+
+            String input: local cache queries
+            --------------------------------
+            String queries search existing cached tables without
+            making additional Zenodo API requests.
+
+            Examples:
+
+                "climate"
+                "resource_count >= 2"
+                "dataset_id = 16537543"
+                "format = csv"
+                "title ~~ climate"
+                "size (100, 900)"
+
+            Supported relational operators:
+
+                >, <, >=, <=    Numeric comparisons
+                =, ==           Equality
+                !=              Inequality
+                ~, ~~           Case-insensitive literal contains
+                (min, max)      Inclusive numeric range
+
+            Use single quotes for quoted relational values.
+
+            String queries return lists of DSI ValueObjects.
+            Row numbers are one-indexed.
+            Queries with no matches return an empty list.
+
+            Cache behavior
+            --------------
+            The returned DataFrame contains its cached table name in:
+
+                result.attrs["table_name"]
+
+            Repeated dictionary queries replace the corresponding
+            cached table while preserving other cached tables.
+
+            Other operations
+            ----------------
+            list()              List cached tables.
+            get_table()         Retrieve a cached table.
+            display()           Preview a cached table.
+            summary()           Summarize cached tables.
+            validate_urls()     Revalidate cached resource URLs.
+            close()             Close the HTTP session and clear cache.
+        """).strip()
 
     # ------------------------------------------------------------------
     # Find/search methods
@@ -447,6 +497,7 @@ cached data. Use close() to release the connection.
             + self.find_column(query_object, **kwargs)
             + self.find_cell(query_object, **kwargs)
         )
+
 
     ## DEPRECATING SOON
     def find_table(self, query_object, **kwargs):
@@ -474,6 +525,7 @@ cached data. Use close() to release the connection.
                 matches.append(val)
 
         return matches
+
 
     ## DEPRECATING SOON
     def find_column(self, query_object, range=False, **kwargs):
@@ -515,6 +567,7 @@ cached data. Use close() to release the connection.
                     matches.append(val)
 
         return matches
+
 
     def find_cell(self, query_object, row=False, **kwargs):
         """
@@ -606,6 +659,7 @@ cached data. Use close() to release the connection.
 
         return matches
 
+
     def find_relation(self, column_name, relation, **kwargs):
         """Filter cached tables and return one-indexed DSI ValueObjects."""
         if not isinstance(column_name, str) or not isinstance(relation, str):
@@ -686,6 +740,7 @@ cached data. Use close() to release the connection.
 
         return matches
 
+
     def list(self, collection=False, **kwargs):
         if collection:
             return list(self._cache.keys())
@@ -724,11 +779,9 @@ cached data. Use close() to release the connection.
         df.attrs["max_rows"] = max_rows
         return df
 
+
     def summary(self, table_name=None, **kwargs):
         """Return summaries of cached tables."""
-        if not self._loaded:
-            return pd.DataFrame()
-
         names = (
             [self._resolve_table_name(table_name)]
             if table_name
@@ -749,12 +802,11 @@ cached data. Use close() to release the connection.
 
         return summaries[0] if table_name else [names] + summaries
 
-    def close(self):
-        """Close the session and clear cached data."""
 
+    def close(self):
+        """Close the HTTP session and clear cached data."""
         self.session.close()
         self._cache.clear()
-        self._loaded = False
 
     # ------------------------------------------------------------------
     # Zenodo request helpers
@@ -846,6 +898,7 @@ cached data. Use close() to release the connection.
 
         return self._search_records(params)
 
+
     @staticmethod
     def _get_param_values(params, names):
         for name in names:
@@ -855,6 +908,7 @@ cached data. Use close() to release the connection.
                 return value if isinstance(value, list) else [value]
 
         return []
+
 
     def _lookup_record(self, record_id):
         """Retrieve a Zenodo record by ID."""
@@ -866,6 +920,7 @@ cached data. Use close() to release the connection.
                 return None
 
             raise
+
 
     def _search_by_exact_doi(self, doi):
         """Search Zenodo for an exact record DOI."""
@@ -882,6 +937,7 @@ cached data. Use close() to release the connection.
                 doi, (record.get("metadata") or {}).get("doi")
             )
         ]
+
 
     def _search_records(self, params):
         """Retrieve Zenodo records matching search parameters."""
@@ -936,6 +992,7 @@ cached data. Use close() to release the connection.
         )
 
         return data.get("hits", {}).get("hits", [])
+
 
     def _validate_params(self, params, return_type="datasets"):
         """Validate Zenodo dictionary-query parameters."""
@@ -998,6 +1055,7 @@ cached data. Use close() to release the connection.
                 "Pagination and sorting apply only to search queries."
             )
 
+
     def _build_search_query(self, params):
         """Construct a Zenodo API search expression."""
         clauses = []
@@ -1037,13 +1095,13 @@ cached data. Use close() to release the connection.
         params,
         return_type="datasets",
     ):
-        """
-        Extract Zenodo dataset or resource rows.
+        """Extract dataset metadata or candidate resource rows.
 
-        Dataset queries inspect advertised file metadata without
+        Dataset rows contain advertised file metadata without
         validating individual download URLs.
 
-        Resource queries validate file URLs before returning rows.
+        Resource rows contain candidate file URLs that are
+        subsequently validated by query_artifacts().
         """
 
         rows = []
@@ -1178,8 +1236,9 @@ cached data. Use close() to release the connection.
 
         return rows
 
+
     def _extract_resource_rows(self, rec, record_id, title, md):
-        """Extract resources with validated download URLs."""
+        """Extract candidate file metadata and download URLs."""
         rows = []
 
         for idx, file_obj in enumerate(rec.get("files") or [], start=1):
@@ -1192,11 +1251,6 @@ cached data. Use close() to release the connection.
             )
 
             if not isinstance(file_url, str) or not file_url.strip():
-                continue
-
-            url_valid, _, _ = self._url_exists(file_url)
-
-            if url_valid is not True:
                 continue
 
             label = file_obj.get("key")
@@ -1214,11 +1268,12 @@ cached data. Use close() to release the connection.
                 "mimetype": file_obj.get("mimetype"),
                 "resource_type": md.get("resource_type"),
                 "source": "zenodo.files[]",
-                "url_valid": True,
+                "url_valid": None,
                 "raw_metadata": self._json_or_none(file_obj),
             })
 
         return rows
+
 
     def _url_exists(self, url):
         """
@@ -1313,6 +1368,7 @@ cached data. Use close() to release the connection.
             except ValueError as exc:
                 raise ValueError("Expected a numeric value.") from exc
 
+
     def _parse_relation(self, relation):
         """Convert a DSI relation into an operator and operand."""
         if not isinstance(relation, str):
@@ -1376,6 +1432,7 @@ cached data. Use close() to release the connection.
         match = cls.DOI_REGEX.search(s)
         return match.group(1).lower().rstrip(" .;,)") if match else None
 
+
     @classmethod
     def normalize_record_id(cls, value):
         if value is None:
@@ -1387,6 +1444,7 @@ cached data. Use close() to release the connection.
 
         return None
 
+
     @classmethod
     def extract_record_id_from_doi(cls, doi):
         if not doi:
@@ -1394,6 +1452,7 @@ cached data. Use close() to release the connection.
 
         match = cls.ZENODO_DOI_REGEX.match(doi)
         return match.group(1) if match else None
+
 
     @staticmethod
     def get_file_ext(name_or_url):
@@ -1418,11 +1477,13 @@ cached data. Use close() to release the connection.
         parts = tail.split(".")
         return parts[-1] if len(parts) > 1 else None
 
+
     @staticmethod
     def _truncate_cell(value, max_chars=80):
         if isinstance(value, str) and len(value) > max_chars:
             return value[:max_chars] + "..."
         return value
+
 
     @staticmethod
     def _json_or_none(value):
@@ -1434,12 +1495,14 @@ cached data. Use close() to release the connection.
         except TypeError:
             return str(value)
 
+
     @staticmethod
     def _map_dataframe(df, func):
         if hasattr(df, "map"):
             return df.map(func)
 
         return df.applymap(func)
+
 
     @staticmethod
     def classify_usability(exts):
@@ -1509,8 +1572,10 @@ cached data. Use close() to release the connection.
 
         return "other_format"
 
+
     def dois_equal(self, a, b):
         return self.normalize_doi(a) == self.normalize_doi(b)
+
 
     def _query_source_label(self, params):
         """Identify the source of the current query."""
@@ -1531,6 +1596,7 @@ cached data. Use close() to release the connection.
 
         return "params"
 
+
     def _resolve_table_name(self, table_name):
         if table_name in self._cache:
             return table_name
@@ -1540,6 +1606,7 @@ cached data. Use close() to release the connection.
             f"Table '{table_name}' not found. Available tables: {available}"
         )
 
+
     @staticmethod
     def _rows_to_table_with_columns(rows, columns):
         """Convert rows into a column-oriented OrderedDict."""
@@ -1548,8 +1615,10 @@ cached data. Use close() to release the connection.
             for column in columns
         )
 
+
     def get_tables(self):
         return self._cache
+
 
     def get_tables_as_dataframes(self):
         return {
@@ -1564,66 +1633,63 @@ cached data. Use close() to release the connection.
         url_column="download_url",
         **kwargs,
     ):
-        """Revalidate URLs in an existing cached table."""
+        """Validate URLs in a cached table or candidate DataFrame."""
+        is_candidate = isinstance(table_name, pd.DataFrame)
 
-        df = self.get_table(table_name)
+        if is_candidate:
+            df = table_name
+            result_table_name = df.attrs.get("table_name")
+        else:
+            df = self.get_table(table_name)
+            result_table_name = table_name
 
         if url_column not in df.columns:
-
             raise ValueError(
                 f"Column '{url_column}' not found "
-                f"in table '{table_name}'."
+                f"in table '{result_table_name}'."
             )
 
         results = []
         valid_list = []
 
-        for idx, row in df.iterrows():
-
-            url = row.get(url_column)
-
-            is_valid, status_code, content_type = (
-                self._url_exists(url)
-            )
+        for row_num, url in enumerate(df[url_column], start=1):
+            is_valid, status_code, content_type = self._url_exists(url)
 
             valid_list.append(is_valid is True)
 
             if not isinstance(url, str) or not url.strip():
                 error = "missing_url"
-
             elif is_valid is None:
                 error = "validation_unavailable"
-
             elif is_valid is False:
                 error = "url_not_validated"
-
             else:
                 error = None
 
-            results.append(
-                {
-                    "row_num": int(idx) + 1,
-                    "table_name": table_name,
-                    "url": url,
-                    "is_valid": is_valid is True,
-                    "status_code": status_code,
-                    "content_type": content_type,
-                    "error": error,
-                }
-            )
+            results.append({
+                "row_num": row_num,
+                "table_name": result_table_name,
+                "url": url,
+                "is_valid": is_valid is True,
+                "status_code": status_code,
+                "content_type": content_type,
+                "error": error,
+            })
 
         if (
-            table_name == "resources"
+            not is_candidate
+            and table_name == "resources"
             and url_column == "download_url"
             and "url_valid" in self._cache[table_name]
         ):
-
             self._cache[table_name]["url_valid"] = valid_list
 
         return results
 
+
     def __enter__(self):
         return self
+
 
     def __exit__(self, exc_type, exc_value, traceback):
         self.close()

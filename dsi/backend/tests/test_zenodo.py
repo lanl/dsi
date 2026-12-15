@@ -309,7 +309,7 @@ def test_zenodo_initialization(monkeypatch):
         validate.assert_called_once_with()
         retrieve.assert_not_called()
 
-        assert backend._loaded is True
+        assert not hasattr(backend, "_loaded")
         assert isinstance(backend._cache, OrderedDict)
         assert not backend._cache
         assert backend.list(collection=True) == []
@@ -333,20 +333,35 @@ def test_zenodo_initialization_connection_failure(monkeypatch):
 
 def test_zenodo_only_validate(monkeypatch):
     validate = Mock(return_value=True)
+    retrieve = Mock()
+
+    monkeypatch.setattr(
+        Zenodo, "validate_connection", validate
+    )
+    monkeypatch.setattr(
+        Zenodo, "_records_from_params", retrieve
+    )
+
+    with Zenodo(only_validate=True) as backend:
+        validate.assert_called_once_with()
+        retrieve.assert_not_called()
+
+        assert isinstance(backend._cache, OrderedDict)
+        assert not backend._cache
+
+
+def test_zenodo_uses_hardcoded_url(monkeypatch):
+    validate = Mock(return_value=True)
 
     monkeypatch.setattr(
         Zenodo, "validate_connection", validate
     )
 
-    with Zenodo(only_validate=True) as backend:
+    with Zenodo(url="http://example.com") as backend:
+        assert backend.base_url == "https://zenodo.org"
+        assert backend.records_api == "https://zenodo.org/api/records"
+
         validate.assert_called_once_with()
-        assert backend._loaded is False
-        assert backend._cache == OrderedDict()
-
-
-def test_zenodo_invalid_base_url():
-    with pytest.raises(ValueError):
-        Zenodo(url="not-a-valid-url")
 
 
 def test_zenodo_validate_connection(empty_backend):
@@ -842,20 +857,25 @@ def test_zenodo_display(loaded_backend):
 def test_zenodo_lifecycle(monkeypatch):
     with Zenodo() as backend:
         close = Mock(wraps=backend.session.close)
-        monkeypatch.setattr(backend.session, "close", close)
+        monkeypatch.setattr(
+            backend.session, "close", close
+        )
 
-        backend.query_artifacts({"record_id": "16537543"})
+        backend.query_artifacts({
+            "record_id": "16537543"
+        })
 
-        assert backend._loaded is True
         assert "datasets" in backend._cache
+        assert not backend.get_table("datasets").empty
 
     close.assert_called_once_with()
 
-    assert backend._loaded is False
+    assert isinstance(backend._cache, OrderedDict)
     assert not backend._cache
+    assert backend.list(collection=True) == []
 
-    with pytest.raises(RuntimeError):
-        backend.query_artifacts("climate")
+    with pytest.raises(ValueError):
+        backend.get_table("datasets")
 
 
 # =============================================================================
@@ -866,8 +886,7 @@ def test_zenodo_read_only_and_unsupported_operations(empty_backend):
     with pytest.raises(NotImplementedError):
         empty_backend.ingest_artifacts({})
 
-    with pytest.raises(NotImplementedError):
-        empty_backend.notebook()
+    assert not hasattr(empty_backend, "notebook")
 
 # =============================================================================
 # 13) Empty Results
@@ -895,20 +914,102 @@ def test_zenodo_string_query_is_local(loaded_backend, monkeypatch):
     request.assert_not_called()
 
 
-def test_zenodo_failed_query_preserves_cache(loaded_backend, monkeypatch):
+def test_zenodo_failed_query_preserves_cache(
+    loaded_backend, monkeypatch
+):
     original = loaded_backend.get_table("datasets")
 
     monkeypatch.setattr(
-        loaded_backend, "_request",
+        loaded_backend,
+        "_request",
         Mock(side_effect=requests.Timeout("Mock timeout"))
     )
 
     with pytest.raises(requests.Timeout):
-        loaded_backend.query_artifacts({"keywords": "climate"})
+        loaded_backend.query_artifacts({
+            "keywords": "climate"
+        })
 
-    assert loaded_backend._loaded is True
-    pd.testing.assert_frame_equal(original, loaded_backend.get_table("datasets"))
+    pd.testing.assert_frame_equal(
+        original,
+        loaded_backend.get_table("datasets")
+    )
 
+def test_zenodo_tier2_calls_validate_urls(
+    empty_backend, monkeypatch
+):
+    validate = Mock(wraps=empty_backend.validate_urls)
+
+    monkeypatch.setattr(
+        empty_backend, "validate_urls", validate
+    )
+
+    result = empty_backend.query_artifacts({
+        "record_id": "16537543",
+        "return_type": "resources"
+    })
+
+    validate.assert_called_once()
+
+    candidates = validate.call_args.args[0]
+
+    assert isinstance(candidates, pd.DataFrame)
+    assert candidates.attrs["table_name"] == "resources"
+
+    assert not result.empty
+    assert result["url_valid"].all()
+
+    pd.testing.assert_frame_equal(
+        result,
+        empty_backend.get_table("resources")
+    )
+
+def test_zenodo_tier1_does_not_call_validate_urls(
+    empty_backend, monkeypatch
+):
+    validate = Mock(wraps=empty_backend.validate_urls)
+
+    monkeypatch.setattr(
+        empty_backend, "validate_urls", validate
+    )
+
+    result = empty_backend.query_artifacts({
+        "record_id": "16537543"
+    })
+
+    validate.assert_not_called()
+
+    assert not result.empty
+    assert result.attrs["table_name"] == "datasets"
+
+def test_zenodo_empty_resource_query(
+    empty_backend, monkeypatch
+):
+    monkeypatch.setattr(
+        empty_backend,
+        "_records_from_params",
+        Mock(return_value=[])
+    )
+
+    validate = Mock(wraps=empty_backend.validate_urls)
+
+    monkeypatch.setattr(
+        empty_backend, "validate_urls", validate
+    )
+
+    result = empty_backend.query_artifacts({
+        "record_id": "16537543",
+        "return_type": "resources"
+    })
+
+    validate.assert_called_once()
+
+    assert result.empty
+    assert list(result.columns) == Zenodo.RESOURCE_COLUMNS
+    assert result.attrs["table_name"] == "resources"
+
+    assert "resources" in empty_backend._cache
+    assert empty_backend.get_table("resources").empty
 
 def test_zenodo_tier1_skips_url_validation(empty_backend, monkeypatch):
     validate = Mock(side_effect=AssertionError("Unexpected URL validation"))
