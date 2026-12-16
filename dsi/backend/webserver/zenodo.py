@@ -26,18 +26,22 @@ Examples
 --------
 backend = Zenodo()
 
+# Tier 1: Dataset discovery
 backend.query_artifacts({
     "keywords": "climate",
-    "limit": 5,
-    "return_type": "datasets"
+    "limit": 5
 })
 
+# Tier 2: Resource discovery
 backend.query_artifacts({
-    "record_id": "16537543",
-    "return_type": "resources"
+    "record_id": "16537543"
 })
 
+# Local query against cached tables
 backend.query_artifacts("format = csv")
+
+Search parameters automatically select Tier 1.
+Record IDs and DOIs automatically select Tier 2.
 
 Official Zenodo API
 -------------------
@@ -252,6 +256,11 @@ class Zenodo(Webserver):
     def query_artifacts(self, query, **kwargs):
         """Retrieve one remote table or search existing cached tables.
 
+        Dictionary queries automatically determine the query tier:
+
+        Tier 1: Search parameters retrieve dataset metadata.
+        Tier 2: Record IDs or DOIs retrieve validated resources.
+
         Dictionary queries return one pandas DataFrame and update
         the corresponding OrderedDict cache.
 
@@ -272,7 +281,7 @@ class Zenodo(Webserver):
             if not any(
                 operator in query for operator in self.operators
             ) and not re.search(r"\([^)]*\)", query):
-                matches = self.find_cell(query, row=True)
+                matches = self.find_cell(query)
             else:
                 column_name, relation = self.check_relational_query(query)
                 matches = self.find_relation(column_name, relation)
@@ -285,37 +294,43 @@ class Zenodo(Webserver):
             return matches
 
         params = dict(query)
-        return_type = params.pop("return_type", "datasets")
-        self._validate_params(params, return_type)
+        self._validate_params(params)
+
+        has_identifier = any(
+            key in params
+            for key in self.RECORD_ID_KEYS + self.DOI_KEYS
+        )
+
+        table_name = "resources" if has_identifier else "datasets"
 
         records = self._records_from_params(params)
-        rows = self._extract_tables(records, params, return_type)
+        rows = self._extract_tables(records, params, table_name)
 
         columns = (
             self.DATASET_COLUMNS
-            if return_type == "datasets"
+            if table_name == "datasets"
             else self.RESOURCE_COLUMNS
         )
 
         table = self._rows_to_table_with_columns(rows, columns)
         dataframe = pd.DataFrame(table)
-        dataframe.attrs["table_name"] = return_type
+        dataframe.attrs["table_name"] = table_name
 
-        if return_type == "resources":
+        if table_name == "resources":
             url_checks = self.validate_urls(dataframe)
             valid_rows = [check["is_valid"] for check in url_checks]
 
             dataframe = dataframe.loc[valid_rows].copy()
             dataframe["url_valid"] = True
             dataframe.reset_index(drop=True, inplace=True)
-            dataframe.attrs["table_name"] = return_type
+            dataframe.attrs["table_name"] = table_name
 
             table = OrderedDict(
                 (column, dataframe[column].tolist())
                 for column in columns
             )
 
-        self._cache[return_type] = table
+        self._cache[table_name] = table
         return dataframe
 
 
@@ -343,93 +358,101 @@ class Zenodo(Webserver):
 
             Initialization
             --------------
-            Zenodo() opens an HTTP session, validates the Zenodo API
-            connection, and initializes an empty OrderedDict cache.
+            Zenodo() validates the API connection and initializes
+            an empty OrderedDict cache.
 
             No datasets or resources are retrieved during initialization.
 
             Dictionary input: remote API queries
             ------------------------------------
-            Dictionary queries retrieve data from the Zenodo Records API.
-            Each query returns one pandas DataFrame and updates the
-            corresponding table in the in-memory cache.
+            The query tier is automatically determined by the input
+            parameters.
+
+            Search parameters select Tier 1.
+            Record IDs or DOIs select Tier 2.
+
+            Both tiers return one pandas DataFrame and update the
+            corresponding in-memory cache.
 
             Tier 1 - Dataset discovery and metadata retrieval
             ------------------------------------------------
-            Use Tier 1 to discover research datasets or retrieve metadata
-            for specific Zenodo records.
+            Use search parameters to discover research datasets.
 
-            Tier 1 uses return_type="datasets", which is the default when return_type is not specified.
+            Supported search parameters:
 
-            Supported search filters:
                 keywords, q, communities, resource_type, access_right
 
-            Pagination and sorting:
+            Pagination and sorting parameters:
+
                 limit, size, page, sort
 
             The default search limit is 25 records.
-            Record IDs and DOIs may be supplied individually or as lists.
-            Use either record_id or doi, not both in the same query.
-
-            Identifier lookups must be separate from keyword searches,
-            search filters, pagination, and sorting.
 
             Examples:
 
                 {"keywords": "climate", "limit": 5}
 
+                {"q": "climate AND wildfire"}
+
+                {"resource_type": "dataset"}
+
+                {"communities": "example-community"}
+
+            To search for dataset-level metadata using a known DOI,
+            use a search expression instead of a direct DOI lookup:
+
+                {"q": 'doi:"10.5281/zenodo.16537543"'}
+
+            A direct DOI or record ID lookup selects Tier 2.
+
+            Returns:
+                Dataset-level metadata, including record IDs, DOIs,
+                titles, descriptions, publication dates, access
+                rights, resource counts, and landing-page URLs.
+
+            Cached table:
+                datasets
+
+            Tier 1 does not validate individual file URLs.
+            resource_count represents the number of advertised files.
+
+            Tier 2 - Resource discovery and URL validation
+            ----------------------------------------------
+            Use known record IDs or DOIs to retrieve resources
+            associated with specific Zenodo records.
+
+            Examples:
+
                 {"record_id": "16537543"}
 
                 {"doi": "10.5281/zenodo.16537543"}
 
-            Returns:
-                A DataFrame containing dataset-level metadata, including
-                record IDs, DOIs, titles, descriptions, publication dates,
-                access rights, resource counts, and landing-page URLs.
+                {"record_id": ["16537543", "16537544"]}
 
-            Cache:
-                datasets
+            Record IDs and DOIs may be provided individually or
+            as lists.
 
-            Tier 1 does not validate individual file download URLs.
-            resource_count represents the number of files advertised
-            in the record metadata before URL validation.
+            Use either record_id or doi, not both.
 
-            Tier 2 - Resource discovery and URL validation
-            ----------------------------------------------
-            Use Tier 2 after selecting one or more records from Tier 1,
-            or when their record IDs or DOIs are already known.
-
-            Tier 2 requires a record_id or doi and the explicit
-            return_type="resources" parameter.
-
-            Examples:
-
-                {"record_id": "16537543",
-                 "return_type": "resources"}
-
-                {"doi": "10.5281/zenodo.16537543",
-                 "return_type": "resources"}
-
-                {"record_id": ["16537543", "16537544"],
-                 "return_type": "resources"}
+            Identifier lookups cannot be combined with search
+            filters, pagination, or sorting.
 
             Returns:
-                A DataFrame containing file-level metadata, including
-                resource IDs, dataset IDs, file names, formats, sizes,
+                File-level metadata, including resource IDs,
+                dataset IDs, file names, formats, sizes,
                 checksums, and validated download URLs.
 
-            Cache:
+            Cached table:
                 resources
 
-            Candidate file URLs are automatically checked through
-            validate_urls() before the resource table is returned
-            and cached.
+            Tier 2 automatically calls validate_urls() before
+            returning and caching the resource table.
 
             Only successfully validated URLs are included.
             Missing, unavailable, and unverified URLs are excluded.
 
-            Tier 2 returns download pointers and file metadata.
-            It does not download the complete files.
+            The backend returns file metadata and download pointers
+            without downloading complete files.
 
             String input: local cache queries
             --------------------------------
@@ -455,7 +478,9 @@ class Zenodo(Webserver):
 
             Use single quotes for quoted relational values.
 
-            String queries return lists of DSI ValueObjects.
+            String queries return lists of DSI ValueObjects
+            containing complete matching rows.
+
             Row numbers are one-indexed.
             Queries with no matches return an empty list.
 
@@ -484,14 +509,7 @@ class Zenodo(Webserver):
 
     ## DEPRECATING SOON
     def find(self, query_object, **kwargs):
-        """
-        Search table names, column names, and cell values.
-
-        Returns
-        -------
-        list[ValueObject]
-            Combined results from find_table(), find_column(), and find_cell().
-        """
+        """Search table names, column names, and matching rows."""
         return (
             self.find_table(query_object, **kwargs)
             + self.find_column(query_object, **kwargs)
@@ -569,34 +587,19 @@ class Zenodo(Webserver):
         return matches
 
 
-    def find_cell(self, query_object, row=False, **kwargs):
+    def find_cell(self, query_object, **kwargs):
+        """Search cached tables and return matching rows.
+
+        Returns a list of DSI ValueObjects with one-indexed
+        row numbers. Each matching row is returned once.
         """
-        Search cached tables for matching cell values.
-
-        Parameters
-        ----------
-        query_object : Any
-            Value to search for.
-
-        row : bool
-            If True, return full matching rows.
-            Otherwise, return individual matching cells.
-
-        Returns
-        -------
-        list[ValueObject]
-            Matching cells or rows with one-based row numbers.
-        """
-
         if query_object is None:
             return []
 
-        if isinstance(query_object, str):
-            if not query_object.strip():
-                return []
+        if isinstance(query_object, str) and not query_object.strip():
+            return []
 
         matches = []
-
         is_str_query = isinstance(query_object, str)
 
         query_lower = (
@@ -606,56 +609,38 @@ class Zenodo(Webserver):
         )
 
         for table_name, table_data in self._cache.items():
-
             df = pd.DataFrame(table_data)
 
             if df.empty:
                 continue
 
             for row_idx, row_data in df.iterrows():
-
                 for col in df.columns:
-
                     cell = row_data[col]
 
                     if pd.api.types.is_scalar(cell) and pd.isna(cell):
                         continue
 
                     if is_str_query:
-                        matched = (
-                            query_lower in str(cell).lower()
-                        )
+                        matched = query_lower in str(cell).lower()
                     else:
-                        matched = cell == query_object
-
-                        if not isinstance(matched, bool):
-                            try:
-                                matched = bool(matched)
-                            except (TypeError, ValueError):
-                                matched = False
+                        try:
+                            matched = bool(cell == query_object)
+                        except (TypeError, ValueError):
+                            matched = False
 
                     if not matched:
                         continue
 
                     val = self.ValueObject()
-
                     val.t_name = table_name
+                    val.c_name = list(df.columns)
                     val.row_num = int(row_idx) + 1
+                    val.value = row_data.tolist()
+                    val.type = "row"
 
-                    if row:
-
-                        val.c_name = list(df.columns)
-                        val.value = row_data.tolist()
-                        val.type = "row"
-                        matches.append(val)
-                        break
-
-                    else:
-
-                        val.c_name = [col]
-                        val.value = cell
-                        val.type = "cell"
-                        matches.append(val)
+                    matches.append(val)
+                    break
 
         return matches
 
@@ -994,14 +979,10 @@ class Zenodo(Webserver):
         return data.get("hits", {}).get("hits", [])
 
 
-    def _validate_params(self, params, return_type="datasets"):
+    def _validate_params(self, params):
         """Validate Zenodo dictionary-query parameters."""
-        if return_type not in ("datasets", "resources"):
-            raise ValueError(
-                "return_type must be 'datasets' or 'resources'."
-            )
-
         unsupported = set(params) - self.SUPPORTED_PARAMS
+
         if unsupported:
             raise ValueError(
                 f"Unsupported Zenodo search params: {sorted(unsupported)}"
@@ -1035,11 +1016,6 @@ class Zenodo(Webserver):
 
         if not has_identifier and not has_search:
             raise ValueError("Provide a record_id, doi, or search query.")
-
-        if return_type == "resources" and not has_identifier:
-            raise ValueError(
-                "Resource queries require a record_id or doi."
-            )
 
         if params.get("q") and params.get("keywords"):
             raise ValueError("Use either q or keywords, not both.")
@@ -1093,7 +1069,7 @@ class Zenodo(Webserver):
         self,
         records,
         params,
-        return_type="datasets",
+        table_name,
     ):
         """Extract dataset metadata or candidate resource rows.
 
@@ -1127,7 +1103,7 @@ class Zenodo(Webserver):
 
             title = md.get("title") or f"zenodo_{record_id}"
 
-            if return_type == "resources":
+            if table_name == "resources":
                 rows.extend(
                     self._extract_resource_rows(
                         rec=rec,

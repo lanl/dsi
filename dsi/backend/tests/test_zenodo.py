@@ -205,13 +205,12 @@ def loaded_backend(empty_backend):
     """Backend containing dataset and resource tables."""
 
     empty_backend.query_artifacts({
-        "record_id": TEST_RECORD_IDS,
-        "return_type": "datasets",
+        "resource_type": "dataset",
+        "limit": 2,
     })
 
     empty_backend.query_artifacts({
         "record_id": TEST_RECORD_IDS,
-        "return_type": "resources",
     })
 
     return empty_backend
@@ -224,7 +223,6 @@ def keyword_backend(empty_backend):
     empty_backend.query_artifacts({
         "keywords": "climate",
         "limit": 2,
-        "return_type": "datasets",
     })
 
     return empty_backend
@@ -237,12 +235,10 @@ def empty_result_backend(empty_backend):
     empty_backend.query_artifacts({
         "keywords": "zzzzznonexistentkeywordzzzzz",
         "limit": 2,
-        "return_type": "datasets",
     })
 
     empty_backend.query_artifacts({
         "record_id": "999999999999",
-        "return_type": "resources",
     })
 
     return empty_backend
@@ -455,10 +451,20 @@ def test_zenodo_get_schema(empty_backend):
     schema = empty_backend.get_schema()
 
     assert isinstance(schema, str)
+
     assert all(term in schema for term in [
-        "Dictionary input", "String input",
-        "datasets", "resources", "return_type",
+        "Dictionary input",
+        "String input",
+        "datasets",
+        "resources",
+        "Tier 1",
+        "Tier 2",
+        "automatically",
+        "record_id",
+        "doi",
     ])
+
+    assert "return_type" not in schema
     assert "CREATE TABLE" not in schema
 
 
@@ -510,6 +516,8 @@ def test_zenodo_build_search_query_raw_q(empty_backend):
         ({"record_id": "16537543", "recordId": "16537543"}, ValueError),
         ({"doi": TEST_DOI, "DOI": TEST_DOI}, ValueError),
         ({"keywords": "climate", "return_type": "resources"}, ValueError),
+        ({"record_id": "16537543", "return_type": "resources"}, ValueError),
+        ({"keywords": "climate", "return_type": "datasets"}, ValueError),
         ({"keywords": "climate", "unsupported_key": "value"}, ValueError),
         ({"keywords": "climate", "q": "battery"}, ValueError),
         ({"keywords": "climate", "limit": "invalid"}, ValueError),
@@ -545,9 +553,9 @@ def test_zenodo_query_artifacts_datasets(empty_backend):
     result = empty_backend.query_artifacts({
         "keywords": "climate",
         "limit": 2,
-        "return_type": "datasets",
     })
 
+    assert result.attrs["table_name"] == "datasets"
     assert isinstance(result, pd.DataFrame)
     assert len(result) == 1
 
@@ -571,9 +579,9 @@ def test_zenodo_query_artifacts_datasets(empty_backend):
 def test_zenodo_query_artifacts_resources(empty_backend):
     result = empty_backend.query_artifacts({
         "record_id": "16537543",
-        "return_type": "resources",
     })
 
+    assert result.attrs["table_name"] == "resources"
     assert isinstance(result, pd.DataFrame)
     assert len(result) == 2
 
@@ -598,48 +606,137 @@ def test_zenodo_query_artifacts_resources(empty_backend):
     )
 
 def test_zenodo_cache_updates(empty_backend):
-    query = {"record_id": TEST_RECORD_IDS, "return_type": "datasets"}
+    query = {
+        "resource_type": "dataset",
+        "limit": 2,
+    }
+
     original_query = query.copy()
 
     datasets = empty_backend.query_artifacts(query)
 
     assert query == original_query
+    assert datasets.attrs["table_name"] == "datasets"
 
     resources = empty_backend.query_artifacts({
         "record_id": "16537543",
-        "return_type": "resources",
     })
 
-    pd.testing.assert_frame_equal(datasets, empty_backend.get_table("datasets"))
+    assert resources.attrs["table_name"] == "resources"
 
-    updated = empty_backend.query_artifacts({"keywords": "battery"})
+    pd.testing.assert_frame_equal(
+        datasets,
+        empty_backend.get_table("datasets"),
+    )
+
+    updated = empty_backend.query_artifacts({
+        "keywords": "battery",
+    })
 
     assert updated["dataset_id"].tolist() == ["16537544"]
-    assert list(empty_backend._cache) == ["datasets", "resources"]
+    assert list(empty_backend._cache) == [
+        "datasets", "resources"
+    ]
 
-    pd.testing.assert_frame_equal(updated, empty_backend.get_table("datasets"))
-    pd.testing.assert_frame_equal(resources, empty_backend.get_table("resources"))
+    pd.testing.assert_frame_equal(
+        updated,
+        empty_backend.get_table("datasets"),
+    )
+
+    pd.testing.assert_frame_equal(
+        resources,
+        empty_backend.get_table("resources"),
+    )
 
 @pytest.mark.parametrize(
-    "query, expected_ids",
+    "query, expected_table, expected_ids",
     [
-        ({"record_id": "16537543"}, ["16537543"]),
-        ({"record_id": TEST_RECORD_IDS}, TEST_RECORD_IDS),
-        ({"doi": TEST_DOI}, ["16537543"]),
-        ({"DOI": TEST_DOI}, ["16537543"]),
-        ({"recordId": "16537543"}, ["16537543"]),
-        ({"recordID": "16537543"}, ["16537543"]),
-        ({"keywords": "climate", "limit": 2}, ["16537543"]),
-        ({"q": "battery", "limit": 2}, ["16537544"]),
-        ({"doi": [TEST_DOI, "10.5281/zenodo.16537544"]}, TEST_RECORD_IDS),
+        (
+            {"record_id": "16537543"},
+            "resources",
+            ["16537543", "16537543"],
+        ),
+        (
+            {"record_id": TEST_RECORD_IDS},
+            "resources",
+            ["16537543", "16537543", "16537544"],
+        ),
+        (
+            {"doi": TEST_DOI},
+            "resources",
+            ["16537543", "16537543"],
+        ),
+        (
+            {"DOI": TEST_DOI},
+            "resources",
+            ["16537543", "16537543"],
+        ),
+        (
+            {"recordId": "16537543"},
+            "resources",
+            ["16537543", "16537543"],
+        ),
+        (
+            {"recordID": "16537543"},
+            "resources",
+            ["16537543", "16537543"],
+        ),
+        (
+            {"keywords": "climate", "limit": 2},
+            "datasets",
+            ["16537543"],
+        ),
+        (
+            {"q": "battery", "limit": 2},
+            "datasets",
+            ["16537544"],
+        ),
+        (
+            {"doi": [TEST_DOI, "10.5281/zenodo.16537544"]},
+            "resources",
+            ["16537543", "16537543", "16537544"],
+        ),
+        (
+            {"q": f'doi:"{TEST_DOI}"'},
+            "datasets",
+            ["16537543"],
+        ),
+        (
+            {"resource_type": "dataset"},
+            "datasets",
+            TEST_RECORD_IDS,
+        ),
+        (
+            {"communities": "example-community"},
+            "datasets",
+            TEST_RECORD_IDS,
+        ),
+        (
+            {"access_right": "open"},
+            "datasets",
+            TEST_RECORD_IDS,
+        ),
     ],
 )
-def test_zenodo_dictionary_query_modes(empty_backend, query, expected_ids):
+def test_zenodo_dictionary_query_modes(
+    empty_backend, query, expected_table, expected_ids
+):
+    original_query = query.copy()
+
     result = empty_backend.query_artifacts(query)
 
+    assert query == original_query
     assert isinstance(result, pd.DataFrame)
+    assert result.attrs["table_name"] == expected_table
     assert result["dataset_id"].tolist() == expected_ids
-    assert list(empty_backend._cache) == ["datasets"]
+    assert list(empty_backend._cache) == [expected_table]
+
+    if expected_table == "resources":
+        assert list(result.columns) == Zenodo.RESOURCE_COLUMNS
+        assert not result.empty
+        assert result["url_valid"].all()
+    else:
+        assert list(result.columns) == Zenodo.DATASET_COLUMNS
 
 # =============================================================================
 # 8) Find Operations
@@ -653,26 +750,38 @@ def test_zenodo_find_searches_table_column_and_cell_values(loaded_backend):
     assert any(match.t_name == "datasets" for match in matches)
 
 
-@pytest.mark.parametrize("row_mode, expected_type", [(True, "row"), (False, "cell")])
-def test_zenodo_find_cell(keyword_backend, row_mode, expected_type):
-    matches = keyword_backend.find_cell("16537543", row=row_mode)
+def test_zenodo_find_cell(keyword_backend):
+    matches = keyword_backend.find_cell("16537543")
 
     assert isinstance(matches, list)
-    assert matches
-    assert all(isinstance(m, keyword_backend.ValueObject) for m in matches)
-    assert all(m.type == expected_type and m.row_num == 1 for m in matches)
+    assert len(matches) == 1
 
-    if row_mode:
-        assert len(matches) == 1
-        assert isinstance(matches[0].value, list)
+    match = matches[0]
 
-        index = matches[0].c_name.index("dataset_id")
-        assert matches[0].value[index] == "16537543"
-    else:
-        assert any(
-            m.c_name == ["dataset_id"] and m.value == "16537543"
-            for m in matches
-        )
+    assert isinstance(match, keyword_backend.ValueObject)
+    assert match.type == "row"
+    assert match.t_name == "datasets"
+    assert match.row_num == 1
+
+    assert isinstance(match.value, list)
+    assert len(match.value) == len(match.c_name)
+    assert match.c_name == Zenodo.DATASET_COLUMNS
+
+    index = match.c_name.index("dataset_id")
+    assert match.value[index] == "16537543"
+
+def test_zenodo_string_query_returns_rows(keyword_backend):
+    matches = keyword_backend.query_artifacts("16537543")
+
+    assert len(matches) == 1
+
+    match = matches[0]
+
+    assert match.type == "row"
+    assert match.row_num == 1
+    assert match.c_name == Zenodo.DATASET_COLUMNS
+    assert isinstance(match.value, list)
+    assert len(match.value) == len(match.c_name)
 
 
 @pytest.mark.parametrize(
@@ -790,7 +899,6 @@ def test_zenodo_tier2_filters_invalid_urls(empty_backend, monkeypatch, invalid):
 
     result = empty_backend.query_artifacts({
         "record_id": "16537543",
-        "return_type": "resources",
     })
 
     assert result["format"].tolist() == ["csv"]
@@ -862,7 +970,7 @@ def test_zenodo_lifecycle(monkeypatch):
         )
 
         backend.query_artifacts({
-            "record_id": "16537543"
+            "keywords": "climate",
         })
 
         assert "datasets" in backend._cache
@@ -946,7 +1054,6 @@ def test_zenodo_tier2_calls_validate_urls(
 
     result = empty_backend.query_artifacts({
         "record_id": "16537543",
-        "return_type": "resources"
     })
 
     validate.assert_called_once()
@@ -974,7 +1081,7 @@ def test_zenodo_tier1_does_not_call_validate_urls(
     )
 
     result = empty_backend.query_artifacts({
-        "record_id": "16537543"
+        "keywords": "climate",
     })
 
     validate.assert_not_called()
@@ -999,7 +1106,6 @@ def test_zenodo_empty_resource_query(
 
     result = empty_backend.query_artifacts({
         "record_id": "16537543",
-        "return_type": "resources"
     })
 
     validate.assert_called_once()
@@ -1011,11 +1117,24 @@ def test_zenodo_empty_resource_query(
     assert "resources" in empty_backend._cache
     assert empty_backend.get_table("resources").empty
 
-def test_zenodo_tier1_skips_url_validation(empty_backend, monkeypatch):
-    validate = Mock(side_effect=AssertionError("Unexpected URL validation"))
-    monkeypatch.setattr(empty_backend, "_url_exists", validate)
+def test_zenodo_tier1_skips_url_validation(
+    empty_backend, monkeypatch
+):
+    validate = Mock(
+        side_effect=AssertionError(
+            "Unexpected URL validation"
+        )
+    )
 
-    result = empty_backend.query_artifacts({"record_id": "16537543"})
+    monkeypatch.setattr(
+        empty_backend, "_url_exists", validate
+    )
 
+    result = empty_backend.query_artifacts({
+        "keywords": "climate",
+    })
+
+    assert result.attrs["table_name"] == "datasets"
     assert result.iloc[0]["resource_count"] == 2
+
     validate.assert_not_called()
