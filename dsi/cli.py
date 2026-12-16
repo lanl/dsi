@@ -124,28 +124,20 @@ class DSI_cli:
         keywords = None
         if backend.lower() == "ndp":
             keywords = input("Enter NDP search keywords (e.g., climate, temperature): ").strip()
-            
+
         try:
             with redirect_stdout(fnull):
                 if backend=="duckdb":
-                    self.t.load_module('backend','DuckDB','back-write', filename = self.db_path)
+                    self.t.load_backend('DuckDB', filename=self.db_path)
                     self.name = "duckdb"
                     backend = "DuckDB"
                 elif backend.lower() == "ndp":
-                    # NDP requires params dict for initialization
-                    self.t.load_module('backend', 'NDP', 'back-read', params={"keywords": keywords})
+                    self.t.load_backend('NDP', params={"keywords": keywords})
                     self.name = "ndp"
                     backend = "NDP"
-                elif backend.lower() == "osti":
-                    # PLACEHOLDER for future implement
-                    # OSTI requires params dict for initialization
-                    print("OSTI backend requires configuration.")
-                    print("Use Python API: t.load_module('backend', 'OSTI', 'back-read', params={...})")
-                    backend = "OSTI"
-                    self.exit_cli([])
                 else:
                     backend = "Sqlite"
-                    self.t.load_module('backend','Sqlite','back-write', filename = self.db_path)
+                    self.t.load_backend('Sqlite', filename=self.db_path)
                     self.name = "sqlite"
         except Exception as e:
             print(f"backend ERROR: {e}")
@@ -297,14 +289,13 @@ class DSI_cli:
         '''
         if table_name != "temp_query":
             try:
-                self.t.artifact_handler(interaction_type='process')
+                self.t.process()
             except Exception as e:
                 self.t.active_metadata = OrderedDict()
                 print(f"export ERROR: {e}")
                 return 1
 
         file_extension = filename.rsplit(".", 1)[-1] if '.' in filename else ''
-        success_load = True
 
         if "/" not in filename:
             filename = os.path.join(self.start_dir, filename)
@@ -313,30 +304,18 @@ class DSI_cli:
         try:
             with redirect_stdout(fnull):
                 if table_name == "dsi_erd_gen":
-                    self.t.load_module('plugin', "ER_Diagram", "writer", filename = filename)
+                    self.t.load_writer("ER_Diagram", filename=filename)
                 elif "dsi_tb_" in table_name:
-                    self.t.load_module('plugin', "Table_Plot", "writer", table_name = table_name[7:], filename = filename)
+                    self.t.load_writer("Table_Plot", table_name=table_name[7:], filename=filename)
                 elif file_extension.lower() == "csv":
-                    self.t.load_module('plugin', "Csv_Writer", "writer", filename = filename, table_name = table_name)
+                    self.t.load_writer("Csv", filename=filename, table_name=table_name)
                 elif file_extension.lower() in ['pq', 'parquet']:
-                    self.t.load_module('plugin', "Parquet_Writer", "writer", filename = filename, table_name = table_name)
-                else:
-                    success_load = False
+                    self.t.load_writer("Parquet", filename=filename, table_name=table_name)
         except Exception as e:
-            self.t.active_metadata = OrderedDict()
             print(f"export ERROR: {e}")
             return 1
-
-        if success_load:
-            try:
-                self.t.transload()
-            except Exception as e:
-                self.t.active_modules['writer'].pop(0)
-                self.t.active_metadata = OrderedDict()
-                print(f"export ERROR: {e}")
-                return 1
-
-        self.t.active_metadata = OrderedDict()
+        finally:
+            self.t.active_metadata = OrderedDict()
 
 
     def get_scout_parser(self, prog):
@@ -464,11 +443,12 @@ class DSI_cli:
             workspace_folder = args.workspace_folder
 
         # small provision if no data in db:
-        if not self.t.valid_backend(self.t.loaded_backends[0]):
+        if not self.t.valid_backend(self.t.loaded_backend):
             fnull = open(os.devnull, 'w')
             with redirect_stdout(fnull):
-                self.t.load_module('plugin', "Dictionary", "reader", collection={'location_type': ""}, table_name="federation")
-                self.t.artifact_handler(interaction_type='ingest')
+                self.t.load_reader('Dictionary', collection={'location_type': ""}, table_name="federation")
+                self.t.ingest()
+                self.t.active_metadata = OrderedDict()
 
         try:
             s = Sync(self.db_path)
@@ -506,7 +486,7 @@ class DSI_cli:
         try:
             f = io.StringIO()
             with redirect_stdout(f):
-                find_data = self.t.find_relation(query)
+                find_data = self.t.query(query)
             output = f.getvalue()
         except Exception as e:
             e = str(e).replace("query_object", "condition")
@@ -583,7 +563,7 @@ class DSI_cli:
         try:
             self.t.list()
         except Exception as e:
-            if "needs to have data" in str(e).lower():
+            if "needs data" in str(e).lower():
                 print("Currently 0 tables loaded")
             else:
                 print(f"list ERROR: {e}")
@@ -738,11 +718,11 @@ class DSI_cli:
         print(f"Printing the result from input SQL query: {sql_query}")
 
         try:
-            data = self.t.artifact_handler(interaction_type='query', query = sql_query)
+            data = self.t.query(query = sql_query)
         except Exception as e:
             print(f"query ERROR: {e}")
             return
-        if data.empty:
+        if not isinstance(data, pd.DataFrame) or data.empty:
             print()
             return
 
@@ -818,19 +798,25 @@ class DSI_cli:
             with redirect_stdout(fnull):
                 backend_name = self.t.identify_backend(dbfile)
                 if backend_name:
-                    self.t.load_module('backend',backend_name,'back-read', filename=dbfile)
-                    self.t.artifact_handler(interaction_type="process")
-                    self.t.unload_module('backend',backend_name,'back-read')
+                    t2 = Terminal()
+                    t2.user_wrapper = True
+                    try:
+                        t2.load_backend(backend_name, filename=dbfile)
+                        t2.process()
+                        temp_data = t2.active_metadata
+                    finally:
+                        t2.close()
+                    self.t.load_reader("Dictionary", collection = temp_data)
                 elif file_extension.lower() == 'csv':
-                    self.t.load_module('plugin', "Csv", "reader", filenames = dbfile, table_name = table_name)
+                    self.t.load_reader("Csv", filenames = dbfile, table_name = table_name)
                 elif file_extension.lower() == 'toml':
-                    self.t.load_module('plugin', "TOML", "reader", filenames = dbfile, table_name = table_name)
+                    self.t.load_reader("TOML", filenames = dbfile, table_name = table_name)
                 elif file_extension.lower() in ['yaml', 'yml']:
-                    self.t.load_module('plugin', "YAML", "reader", filenames = dbfile, table_name = table_name)
+                    self.t.load_reader("YAML", filenames = dbfile, table_name = table_name)
                 elif file_extension.lower() == 'json':
-                    self.t.load_module('plugin', "JSON", "reader", filenames = dbfile, table_name = table_name)
+                    self.t.load_reader("JSON", filenames = dbfile, table_name = table_name)
                 elif file_extension.lower() in ['pq', 'parquet']:
-                    self.t.load_module('plugin', "Parquet", "reader", filenames = dbfile, table_name = table_name)
+                    self.t.load_reader("Parquet", filenames = dbfile, table_name = table_name)
         except Exception as e:
             print(f"read ERROR: {e}\n")
             self.t.active_metadata = OrderedDict()
@@ -838,7 +824,7 @@ class DSI_cli:
 
         if self.t.active_metadata:
             try:
-                self.t.artifact_handler(interaction_type='ingest')
+                self.t.ingest()
             except Exception as e:
                 print(f"read ERROR: {e}")
                 self.t.active_metadata = OrderedDict()
@@ -885,7 +871,7 @@ class DSI_cli:
         fnull = open(os.devnull, 'w')
         try:
             with redirect_stdout(fnull):
-                find_data = self.t.find_cell(query, row=True)
+                find_data = self.t.query(query)
         except Exception as e:
             print(f"search ERROR: {e}")
             return
@@ -971,18 +957,18 @@ class DSI_cli:
                     return
 
             PORT = 8501
-            dashboard_code_filepath = os.path.join(os.path.dirname(__file__), "viewers", "dashboard.py")
+            dashboard_code_filepath = os.path.join(os.path.dirname(__file__), "viewer", "dashboard.py")
             input_dirs = args[1:]
             self.launch_streamlit_viewer(PORT, "Dashboard", dashboard_code_filepath, extra_args=input_dirs)
 
         elif viewer == "ml":
             #check if current db is empty
-            if not self.t.valid_backend(self.t.loaded_backends[0]):
+            if not self.t.valid_backend(self.t.loaded_backend):
                 print("view ERROR: the ML viewer requires data to run models.")
                 return
 
             PORT = 8502
-            ml_code_filepath = os.path.join(os.path.dirname(__file__), "viewers", "ml_emulator.py")
+            ml_code_filepath = os.path.join(os.path.dirname(__file__), "viewer", "ml_emulator.py")
             extra_args = [self.db_path, self.name]
             self.launch_streamlit_viewer(PORT, "ML Emulator", ml_code_filepath, extra_args=extra_args)
             
