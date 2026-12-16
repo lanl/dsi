@@ -988,27 +988,25 @@ def test_test_sanitize_input():
 # =============================================================================
 
 NDP_BASE_PARAMS = {"keywords": "climate", "limit": 20}
-NDP_FILTER_PARAMS = [
-    {"organization": "USGS", "limit": 5},
-    {
-        "keywords": "temperature",
-        "tags": ["climate"],
-        "formats": ["CSV", "JSON"],
-        "limit": 5,
-    },
-]
+NDP_FILTER_PARAMS = {
+    "queries": [
+        {"organization": "USGS", "limit": 5},
+        {
+            "keywords": "temperature",
+            "tags": ["climate"],
+            "formats": ["CSV", "JSON"],
+            "limit": 5,
+        },
+    ]
+}
 
 
-def _load_ndp_terminal(params):
-    """Create a Terminal and load one NDP backend."""
+def _load_ndp_terminal(query_kwargs):
+    """Create a Terminal, load one NDP backend (connection-only), then query it."""
     terminal = Terminal()
     try:
-        terminal.load_module(
-            "backend",
-            "NDP",
-            "back-read",
-            params=params,
-        )
+        terminal.load_module("backend", "NDP", "back-read")
+        terminal.artifact_handler(interaction_type="query", **query_kwargs)
     except Exception:
         terminal.close()
         raise
@@ -1105,8 +1103,10 @@ def test_terminal_process_ndp(ndp_terminal):
 
 
 def test_terminal_query_not_supported(ndp_terminal):
-    """Test that SQL queries and write operations fail with NDP."""
-    with pytest.raises(NotImplementedError):
+    """Test that query_artifacts() requires kwargs and write operations still fail with NDP."""
+    # NDP's query_artifacts() takes no 'query' parameter, so a SQL-style `query=` kwarg is
+    # never forwarded to it; calling with no search kwargs at all raises ValueError.
+    with pytest.raises(ValueError):
         ndp_terminal.artifact_handler(
             interaction_type="query",
             query="SELECT * FROM datasets",
@@ -1161,7 +1161,8 @@ def test_terminal_display_and_schema_ndp(ndp_terminal):
 
     schema = ndp_terminal.get_schema()
     assert isinstance(schema, str)
-    assert "CREATE TABLE" in schema
+    assert "query_artifacts" in schema
+    assert "dataset_id" in schema
 
 
 
@@ -1184,3 +1185,34 @@ def test_terminal_ndp_filters(ndp_filtered_terminal):
 
     assert backend._loaded is True
     assert "datasets" in backend._cache
+
+
+def test_terminal_ndp_schema_available_before_query():
+    """Test Terminal.get_schema() works for NDP right after load_module(), before any query."""
+    terminal = Terminal()
+    try:
+        terminal.load_module("backend", "NDP", "back-read")
+        backend = terminal.active_modules["back-read"][0]
+        assert backend._loaded is False
+
+        schema = terminal.get_schema()
+        assert isinstance(schema, str)
+        assert "Search" in schema
+    finally:
+        terminal.close()
+
+
+def test_terminal_ndp_query_populates_cache():
+    """Test that Terminal.artifact_handler('query', ...) is what first loads NDP data."""
+    terminal = Terminal()
+    try:
+        terminal.load_module("backend", "NDP", "back-read")
+        backend = terminal.active_modules["back-read"][0]
+        assert backend._loaded is False
+
+        result = terminal.artifact_handler(interaction_type="query", keywords="climate", limit=2)
+        assert isinstance(result, OrderedDict)
+        assert backend._loaded is True
+        assert "datasets" in backend._cache
+    finally:
+        terminal.close()

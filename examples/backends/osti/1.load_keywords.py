@@ -1,7 +1,8 @@
 from dsi.dsi import DSI
 
-# load OSTI backend and query for 5 entries with the keyword climate
-dsi = DSI(backend_name="OSTI", params={"q": "climate","rows": 5})
+# load OSTI backend (connection only), then query for 5 entries with the keyword climate
+dsi = DSI(backend_name="OSTI")
+dsi.query(q="climate", rows=5)
 
 # save the results as a db
 dsi.process("sqlite", "climate.db")

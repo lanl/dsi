@@ -31,32 +31,26 @@ class NDP(Webserver):
     # ----------------------------------------------------------------------
     # Initialization
     # ----------------------------------------------------------------------
-    def __init__(self, url=None, params=None, **kwargs):
+    def __init__(self, url=None, **kwargs):
         """
-        Initialize backend and optionally load data from CKAN API.
+        Initialize backend and validate the connection to the CKAN API.
+
+        No data is loaded here. Use `query_artifacts()` afterwards to search/retrieve data -
+        see `get_schema()` for the supported query parameters and tiered query structure.
 
         Parameters
         ----------
         `url` : str, optional
             Base CKAN URL. If None, a default CKAN endpoint is used.
-        `params` : dict, optional
-            Dictionary of initial query parameters used to fetch data from CKAN.
-
-            Supported keys:
-                - keywords : str - Full-text search
-                - creator : str - Creator name filter (from extras.creatorName)
-                - organization : str - Organization name filter (auto-slugified)
-                - license : str - License filter
-                - tags : list - List of tags to filter by
-                - group : list - List of groups/collections to filter by (auto-slugified)
-                - formats : list - List of resource formats (e.g., ['CSV', 'JSON'])
-                - limit : int - Maximum number of datasets to retrieve (default: 100)
         `**kwargs` : dict
             Additional keyword arguments:
                 - api_key : str, optional
                     API key for authentication
                 - verify_ssl : bool, optional
                     Toggle SSL verification (default False)
+                - only_validate : bool, optional
+                    If True, skips automatic connection validation in __init__
+                    (caller is expected to call validate_connection() explicitly)
         """
 
         DEFAULT_URL = "https://nationaldataplatform.org/catalog"
@@ -79,35 +73,20 @@ class NDP(Webserver):
         if self.api_key:
             self.headers["Authorization"] = self.api_key
 
-        # skip data retrieval if only checking connection to ndp
-        if kwargs.get("only_validate", False):
-            return
-
-        # Data storage (tiered structure)
+        # Data storage (tiered structure, populated via query_artifacts())
         # Tier 1: datasets, Tier 2: per-dataset resource tables
         self._cache = OrderedDict()
         self._dataset_id_map = {}
         self._dataset_title_map = {}
-
         self._loaded = False
-        self.params = params or {}
         self.validate_error_msg = None
 
-        # Validate connection before attempting to load data
-        if not self.validate_connection():
-            self._loaded = False
-            raise ConnectionError(self.validate_error_msg or "Failed to connect to NDP")
+        # skip auto-validation if only probing/constructing; caller validates manually
+        if kwargs.get("only_validate", False):
+            return
 
-        # Initial data load (only if connection is valid and params provided)
-        if self.params:
-            try:
-                self._load_initial_data(self.params)
-                self._loaded = True
-            except Exception as e:
-                self._loaded = False
-                raise RuntimeError(f"Failed to load initial data: {e}") from e
-        else:
-            self._loaded = True
+        if not self.validate_connection():
+            raise ConnectionError(self.validate_error_msg or "Failed to connect to NDP")
 
 
     # ----------------------------------------------------------------------
@@ -171,78 +150,103 @@ class NDP(Webserver):
 
 
     # ----------------------------------------------------------------------
-    # Initial Data Load
+    # Tiered Query Helpers (used by query_artifacts())
     # ----------------------------------------------------------------------
-    def _load_initial_data(self, params):
+    def _query_tier1(self, search_kwargs):
         """
-        Loads data from NDP API based on query parameters.
-        
-        Supports:
-            - Single query (dict)
-            - Multiple queries (list of dicts)
-            - Direct ID lookup (id parameter)
-        
-        Results are deduplicated by dataset ID and stored in a unified structure:
-            - Tier 1: datasets table (one row per dataset)
-            - Tier 2: resources table (combined resources from ALL datasets)
-        
+        Tier 1: search/filter query. Merges newly matched dataset rows into the
+        'datasets' cache table (deduplicated by dataset id) and returns only the
+        rows matched by this call.
+
         Parameters
         ----------
-        params : dict or list of dict
-            Query parameters or list of query parameter dicts.
-            Each dict can contain:
-                - id : str - Direct dataset ID lookup
-                - keywords : str - Full-text search
-                - creator : str - Creator name filter (from extras.creatorName)
-                - organization : str - Organization filter (auto-slugified)
-                - license : str - License filter
-                - tags : list - List of tags
-                - group : list - List of groups/collections (auto-slugified)
-                - formats : list - List of resource formats (e.g., ['CSV', 'JSON'])
-                - limit : int - Maximum number of datasets (default: 100)
+        search_kwargs : dict
+            See get_schema() for supported keys. May contain:
+                - id : str - direct dataset ID/name lookup (skips search)
+                - queries : list of dict - multiple independent queries, OR-combined
+                - otherwise: a single search query (keywords, creator, organization,
+                  license, tags, group, formats, limit)
+
+        Returns
+        -------
+        OrderedDict
+            Columns -> list of values, for only the datasets matched by this call.
         """
-        
-        # Normalize params to list
-        if isinstance(params, dict):
-            query_list = [params]
-        elif isinstance(params, list) and all(isinstance(p, dict) for p in params):
-            query_list = params
-        else:
-            raise TypeError("params must be a dict or a list of dicts")
-        
-        # Collect all datasets from all queries
+        search_kwargs = dict(search_kwargs)
+        direct_id = search_kwargs.pop("id", None)
+        queries = search_kwargs.pop("queries", None)
+
         all_datasets = []
-        
-        for query_params in query_list:
-            # Check if this is a direct ID lookup
-            if "id" in query_params:
-                dataset = self._get_dataset_by_id(query_params["id"])
-                if dataset:
-                    all_datasets.append(dataset)
-            else:
-                # Standard search query
+        if direct_id is not None:
+            dataset = self._get_dataset_by_id(direct_id)
+            if dataset:
+                all_datasets.append(dataset)
+        elif queries is not None:
+            if not (isinstance(queries, list) and all(isinstance(q, dict) for q in queries)):
+                raise TypeError("'queries' must be a list of dicts")
+            for query_params in queries:
                 result = self._run_single_query(query_params)
                 all_datasets.extend(result.get("results", []))
-        
-        # Deduplicate by dataset ID
-        unique_datasets = self._deduplicate_datasets(all_datasets)
-        
-        # Extract tables from deduplicated datasets
-        dataset_rows, all_resource_rows, id_map = self._extract_tables(unique_datasets)
-        
-        # Tier 1: datasets
-        self._cache["datasets"] = self._rows_to_table(dataset_rows)
-        
-        # Tier 2: resources (One table for ALL resources)
-        if all_resource_rows:
-            self._cache["resources"] = self._rows_to_table(all_resource_rows)
-        
-        self._dataset_id_map = id_map
-        self._dataset_title_map = {v: k for k, v in id_map.items()}
-       
+        else:
+            result = self._run_single_query(search_kwargs)
+            all_datasets.extend(result.get("results", []))
+
+        unique_new = self._deduplicate_datasets(all_datasets)
+        new_rows = [self._extract_dataset_row(ds) for ds in unique_new]
+
+        existing_rows = self._table_to_rows(self._cache.get("datasets", OrderedDict()))
+        merged_rows = self._deduplicate_datasets(existing_rows + new_rows)
+        self._cache["datasets"] = self._rows_to_table(merged_rows)
+
+        self._update_dataset_maps(new_rows)
         self._loaded = True
-        
-        
+
+        return self._rows_to_table(new_rows)
+
+
+    def _query_tier2(self, dataset_id):
+        """
+        Tier 2: drill-down into one dataset's resources. Fetches the dataset,
+        stores its resources in a dedicated '<slug>_resources' cache table, and
+        upserts its row into 'datasets' if not already present.
+
+        Parameters
+        ----------
+        dataset_id : str
+            CKAN dataset id or name.
+
+        Returns
+        -------
+        OrderedDict
+            Columns -> list of values, for that dataset's resources only.
+        """
+        dataset = self._get_dataset_by_id(dataset_id)
+        if dataset is None:
+            raise ValueError(f"No dataset found for dataset_id='{dataset_id}'")
+
+        dataset_row = self._extract_dataset_row(dataset)
+        resource_rows = self._extract_resource_rows(dataset)
+
+        existing_rows = self._table_to_rows(self._cache.get("datasets", OrderedDict()))
+        merged_rows = self._deduplicate_datasets(existing_rows + [dataset_row])
+        self._cache["datasets"] = self._rows_to_table(merged_rows)
+        self._update_dataset_maps([dataset_row])
+
+        table_key = f"{self._slugify(dataset_row.get('name') or dataset_id)}_resources"
+        self._cache[table_key] = self._rows_to_table(resource_rows)
+        self._loaded = True
+
+        return self._cache[table_key]
+
+
+    def _update_dataset_maps(self, dataset_rows):
+        """Updates `_dataset_id_map`/`_dataset_title_map` with newly seen dataset rows."""
+        for row in dataset_rows:
+            if row.get("id") and row.get("title"):
+                self._dataset_id_map[row["id"]] = row["title"]
+        self._dataset_title_map = {v: k for k, v in self._dataset_id_map.items()}
+
+
     def _slugify(self, value):
         """
         Convert a value to CKAN-compatible slug format.
@@ -501,77 +505,77 @@ class NDP(Webserver):
         return None
     
     
-    def _extract_tables(self, datasets):
+    def _extract_dataset_row(self, ds):
         """
-        Flatten CKAN dataset JSON into datasets and resources tables.
-        
-        Creates:
-            - datasets: One row per dataset
-            - resources: Combined resources from ALL datasets
-        
+        Flatten a single CKAN dataset JSON dict into a 'datasets' table row.
+
         Parameters
         ----------
-        `datasets` : list
-            List of dataset dictionaries from CKAN API
-        
+        `ds` : dict
+            Dataset dictionary from CKAN API
+
         Returns
         -------
-        tuple
-            (dataset_rows, all_resource_rows, id_map) where:
-                - dataset_rows : list of dict
-                    Flattened dataset metadata
-                - all_resource_rows : list of dict
-                    Combined resources from all datasets
-                - id_map : dict
-                    Maps dataset_id to dataset_title
+        dict
+            Flattened dataset metadata row
         """
-        dataset_rows = []
-        all_resource_rows = []
-        id_map = {}
-        
-        for ds in datasets:
-            dataset_id = ds.get("id")
-            dataset_name = ds.get("name") or dataset_id
-            dataset_title = ds.get("title") or dataset_name
-            
-            if dataset_id and dataset_title:
-                id_map[dataset_id] = dataset_title
-                
-            # Extract creator from extras
-            creator_name = self._extract_from_extras(ds, "creatorName")
-            creator_email = self._extract_from_extras(ds, "creatorEmail")
-            
-            dataset_rows.append({
-                "id": dataset_id,
-                "name": dataset_name,
-                "title": dataset_title,
-                "notes": ds.get("notes"),
-                "organization": (ds.get("organization") or {}).get("title"),
-                "creator": creator_name,
-                "creator_email": creator_email,
-                "group": ",".join(g["name"] for g in ds.get("groups", [])),
-                "license": ds.get("license_title"),
-                "created": ds.get("metadata_created"),
-                "modified": ds.get("metadata_modified"),
-                "tags": ",".join(t["name"] for t in ds.get("tags", [])),
-                "num_resources": ds.get("num_resources", 0),
-                "raw_dataset": ds
+        dataset_id = ds.get("id")
+        dataset_name = ds.get("name") or dataset_id
+        dataset_title = ds.get("title") or dataset_name
+
+        creator_name = self._extract_from_extras(ds, "creatorName")
+        creator_email = self._extract_from_extras(ds, "creatorEmail")
+
+        return {
+            "id": dataset_id,
+            "name": dataset_name,
+            "title": dataset_title,
+            "notes": ds.get("notes"),
+            "organization": (ds.get("organization") or {}).get("title"),
+            "creator": creator_name,
+            "creator_email": creator_email,
+            "group": ",".join(g["name"] for g in ds.get("groups", [])),
+            "license": ds.get("license_title"),
+            "created": ds.get("metadata_created"),
+            "modified": ds.get("metadata_modified"),
+            "tags": ",".join(t["name"] for t in ds.get("tags", [])),
+            "num_resources": ds.get("num_resources", 0),
+            "raw_dataset": ds
+        }
+
+
+    def _extract_resource_rows(self, ds):
+        """
+        Flatten a single CKAN dataset JSON dict's resources into resource table rows.
+
+        Parameters
+        ----------
+        `ds` : dict
+            Dataset dictionary from CKAN API
+
+        Returns
+        -------
+        list of dict
+            One row per resource belonging to this dataset
+        """
+        dataset_id = ds.get("id")
+        dataset_title = ds.get("title") or ds.get("name") or dataset_id
+
+        resource_rows = []
+        for r in ds.get("resources", []):
+            resource_rows.append({
+                "resource_id": r.get("id"),
+                "resource_name": r.get("name"),
+                "issue_date": r.get("issueDate"),
+                "format": r.get("format"),
+                "size": r.get("size"),
+                "url": r.get("url"),
+                "dataset_id": dataset_id,
+                "dataset_title": dataset_title,
+                "raw_resource": r
             })
-            
-            for r in ds.get("resources", []):
-                all_resource_rows.append({
-                    "resource_id": r.get("id"),
-                    "resource_name": r.get("name"),
-                    "issue_date": r.get("issueDate"),
-                    "format": r.get("format"),
-                    "size": r.get("size"),
-                    "url": r.get("url"),
-                    "dataset_id": dataset_id,
-                    "dataset_title": dataset_title,
-                    "raw_resource": r
-                })
-        
-        return dataset_rows, all_resource_rows, id_map
+
+        return resource_rows
 
 
     def _rows_to_table(self, rows):
@@ -602,6 +606,29 @@ class NDP(Webserver):
         return table
 
 
+    def _table_to_rows(self, table):
+        """
+        Inverse of `_rows_to_table`: convert a column-oriented OrderedDict back to a
+        list of row dicts. Used to merge newly fetched rows into an existing cache table.
+
+        Parameters
+        ----------
+        `table` : OrderedDict
+            Column-oriented table structure
+
+        Returns
+        -------
+        list of dict
+            Row data as list of dictionaries
+        """
+        if not table:
+            return []
+
+        cols = list(table.keys())
+        num_rows = len(next(iter(table.values()), []))
+        return [{c: table[c][i] for c in cols} for i in range(num_rows)]
+
+
     # ----------------------------------------------------------------------
     # Terminal Methods
     # ----------------------------------------------------------------------
@@ -609,10 +636,9 @@ class NDP(Webserver):
         """
         Prints the number of tables currently loaded OR returns number of datasets (rows in the datasets table).
         
-        NDP backend has 2 main tables:
-            - datasets: Dataset metadata. Each row is a different dataset retrieved from NDP
-            - resources: Combined resources from all datasets
-        
+        NDP backend has a 'datasets' table plus one '<dataset_name>_resources' table per
+        dataset drilled into via query_artifacts(dataset_id=...).
+
         Returns
         -------
         - If kwargs is empty: None
@@ -627,7 +653,7 @@ class NDP(Webserver):
 
             if not datasets_table:
                 return 0
-            
+
             # Get length of first column to determine row count
             first_col = next(iter(datasets_table.values()), [])
             return len(first_col)
@@ -635,22 +661,8 @@ class NDP(Webserver):
         if not self._loaded:
             print("NDP Backend has 0 tables")
             return
-        
-        # Count actual tables in cache
-        table_count = 0
-        
-        # Check for datasets table
-        if self._cache.get("datasets"):
-            table_count += 1
-        
-        # Check for resources table
-        if self._cache.get("resources"):
-            table_count += 1
-        
-        # Check for errors table
-        if self._cache.get("errors"):
-            table_count += 1
-        
+
+        table_count = sum(1 for table_data in self._cache.values() if table_data)
         print(f"Database now has {table_count} tables")
 
 
@@ -661,7 +673,9 @@ class NDP(Webserver):
         Parameters
         ----------
         table_name : str
-            Must be 'datasets' or 'resources'
+            'datasets', or a '<dataset_name>_resources' table created via a
+            query_artifacts(dataset_id=...) drill-down. See list(collection=True) for
+            currently available table names.
         dict_return : bool, default False
             If True, returns OrderedDict (raw collection).
             If False (default), returns pandas DataFrame.
@@ -691,147 +705,94 @@ class NDP(Webserver):
             return pd.DataFrame(table)
 
 
-    def get_schema(self, table_name: str | None = None):
+    def get_schema(self):
         """
-        Returns schema information for all tables or a specific table in SQLite CREATE TABLE format.
-        
-        Shows table structure with column names and types (INTEGER, REAL, TEXT, OBJECT, etc.)
-        similar to SQL backends.
-        
-        Parameters
-        ----------
-        table_name : str, optional
-            If provided, returns schema for only that table.
-            If None (default), returns schema for all tables.
-        
+        Returns a description of query_artifacts()'s tiered query structure: the
+        parameters supported at each tier, and the shape of what each tier returns.
+
+        Unlike SQL backends, this does not depend on self._cache - it is available
+        immediately after __init__, before any query has been run, so a user can
+        learn how to query before querying.
+
         Returns
         -------
         str
-            SQL-style CREATE TABLE statements
         """
-        if not self._loaded or not self._cache:
-            return "-- No tables loaded\n"
-        
-        # If specific table requested
-        if table_name is not None:
-            if table_name not in self._cache:
-                return f"-- Table '{table_name}' not found\n"
-            
-            table_data = self._cache.get(table_name)
-            if not table_data:
-                return f"-- Table '{table_name}' is empty\n"
-            
-            # Generate schema for single table
-            df = pd.DataFrame(table_data)
-            
-            schema_lines = []
-            schema_lines.append(f"CREATE TABLE {table_name} (")
-            
-            column_defs = []
-            for column in df.columns:
-                pandas_dtype = str(df[column].dtype).lower()
-                
-                # Map pandas dtype to SQL-style type
-                if 'int' in pandas_dtype:
-                    sql_type = 'INTEGER'
-                elif 'float' in pandas_dtype:
-                    sql_type = 'REAL'
-                elif pandas_dtype == 'bool':
-                    sql_type = 'BOOLEAN'
-                elif pandas_dtype == 'datetime64[ns]':
-                    sql_type = 'DATETIME'
-                elif pandas_dtype == 'object':
-                    non_null = df[column].dropna()
-                    if non_null.empty or all(isinstance(x, str) for x in non_null):
-                        sql_type = 'TEXT'
-                    else:
-                        sql_type = 'OBJECT'
-                else:
-                    sql_type = 'OBJECT'
-                
-                column_defs.append(f"    {column} {sql_type}")
-            
-            schema_lines.append(",\n".join(column_defs))
-            schema_lines.append(");")
-            
-            return "\n".join(schema_lines)
-        
-        # Return all table schemas (default behavior)
-        schema_lines = []
-        schema_lines.append("-- NDP Backend Schema")
-        schema_lines.append("-- (Read-only CKAN metadata backend)")
-        schema_lines.append("")
-        
-        for tbl_name, table_data in self._cache.items():
-            if not table_data:
-                continue
-            
-            df = pd.DataFrame(table_data)
-            
-            schema_lines.append(f"CREATE TABLE {tbl_name} (")
-            
-            column_defs = []
-            for column in df.columns:
-                pandas_dtype = str(df[column].dtype).lower()
-                
-                # Map pandas dtype to SQL-style type
-                if 'int' in pandas_dtype:
-                    sql_type = 'INTEGER'
-                elif 'float' in pandas_dtype:
-                    sql_type = 'REAL'
-                elif pandas_dtype == 'bool':
-                    sql_type = 'BOOLEAN'
-                elif pandas_dtype == 'datetime64[ns]':
-                    sql_type = 'DATETIME'
-                elif pandas_dtype == 'object':
-                    non_null = df[column].dropna()
-                    if non_null.empty or all(isinstance(x, str) for x in non_null):
-                        sql_type = 'TEXT'
-                    else:
-                        sql_type = 'OBJECT'
-                else:
-                    sql_type = 'OBJECT'
-                
-                column_defs.append(f"    {column} {sql_type}")
-            
-            schema_lines.append(",\n".join(column_defs))
-            schema_lines.append(");")
-            schema_lines.append("")
-        
-        return "\n".join(schema_lines)
+        return (
+            "NDP backend (CKAN-based) - query_artifacts() reference\n"
+            "--------------------------------------------------------\n"
+            "Search (any kwargs other than 'dataset_id'):\n"
+            "    keywords     : str            - full-text search\n"
+            "    creator      : str            - creator name filter (extras.creatorName)\n"
+            "    organization : str            - organization name filter (auto-slugified)\n"
+            "    license      : str            - license filter\n"
+            "    tags         : list[str]      - tag filters (AND logic)\n"
+            "    group        : str|list[str]  - group/collection filters (auto-slugified)\n"
+            "    formats      : list[str]      - resource format filters (OR logic), e.g. ['CSV', 'JSON']\n"
+            "    limit        : int            - max number of datasets to retrieve (default 100)\n"
+            "    id           : str            - direct dataset ID/name lookup (skips search)\n"
+            "    queries      : list[dict]     - multiple independent queries combined with OR logic,\n"
+            "                                    deduplicated by dataset id. Each dict uses the keys above.\n"
+            "    Example : query_artifacts(keywords='climate', limit=10)\n"
+            "    Returns : OrderedDict (column name -> list of values) of only the newly matched dataset rows.\n"
+            "    Cache   : merges into the 'datasets' table (self._cache['datasets']).\n"
+            "\n"
+            "Drill-down into one dataset's resources:\n"
+            "    dataset_id   : str  - CKAN dataset id or name (e.g. one found in a 'datasets' row)\n"
+            "    Example : query_artifacts(dataset_id='eef10919-9caf-4a78-9e08-10403ca50d82')\n"
+            "    Returns : OrderedDict (column name -> list of values) of that dataset's resources only.\n"
+            "    Cache   : creates/updates '<slugified-dataset-name>_resources' in self._cache,\n"
+            "              and upserts the dataset's row into 'datasets' if not already present.\n"
+            "\n"
+            "After any query_artifacts() call, use list(), summary(), display(), or get_table()\n"
+            "to explore cached tables before deciding on the next (more specific) query.\n"
+        )
 
 
     # ----------------------------------------------------------------------
     # Query Interface (in-memory)
     # ----------------------------------------------------------------------
-    def query_artifacts(self, query, dict_return=True, **kwargs):
+    def query_artifacts(self, **kwargs):
         """
-        Query not supported for NDP backend (non-SQL backend).
-        
-        NDP is a read-only metadata backend that does not support SQL queries.
-        Use find(), search(), or find_relation() for searching data instead.
+        Tiered query interface for retrieving NDP (CKAN) metadata. Each call merges its
+        results into self._cache so prior tiers remain available via list(), summary(),
+        display(), and get_table(). See get_schema() for the full parameter reference.
+
+        Search - any kwargs other than 'dataset_id':
+            keywords, creator, organization, license, tags, group, formats, limit, id, queries
+                -> merges matching dataset rows into the 'datasets' cache table
+                -> returns only the dataset rows newly matched by this call
+
+        Drill-down - kwarg 'dataset_id':
+                -> fetches that one dataset's resources into a dedicated
+                   '<dataset_name>_resources' cache table (upserts its row into 'datasets')
+                -> returns only that dataset's resources table
 
         Parameters
         ----------
-        `query` : str
-            Query string (unused)
-        `dict_return` : bool, default True
-            Return format flag (unused)
         `**kwargs` : dict
-            Additional keyword arguments (unused)
+            Search or drill-down parameters - see get_schema().
+
+        Returns
+        -------
+        OrderedDict
+            Column name -> list of values, for only the data fetched by this call.
 
         Raises
         ------
-        NotImplementedError
-            Always raised as NDP does not support SQL queries
+        ValueError
+            If called with no keyword arguments.
         """
-        raise NotImplementedError(
-            "query() is not supported for NDP backend - it is a non-SQL backend.\n\n"
-            "Use these methods instead:\n"
-            "  dsi.find('num_resources > 5')           # Query with conditions\n"
-            "  dsi.search('NASA')                      # Search across all tables\n"
-            "  dsi.find_relation('datasets', 'resources')  # Query relationships\n"
-        )
+        if not kwargs:
+            raise ValueError(
+                "query_artifacts() requires at least one keyword argument.\n"
+                "See get_schema() for the supported parameters and tiered query structure."
+            )
+
+        if "dataset_id" in kwargs:
+            return self._query_tier2(kwargs["dataset_id"])
+
+        return self._query_tier1(kwargs)
 
 
     def find_relation(self, column_name, relation, **kwargs):
@@ -985,47 +946,55 @@ class NDP(Webserver):
 
     def validate_urls(self):
         """
-        Validates resource URLs in the unified resources table.
-        Adds 'url_valid' column to resources table.
+        Validates resource URLs in every cached '<dataset_name>_resources' table
+        (every cache table except 'datasets'). Adds a 'url_valid' column to each.
         """
-        # Only validate the unified resources table
-        if "resources" not in self._cache:
-            raise RuntimeError("validate_urls() ERROR: No resources table found. Cannot validate URLs.")
-        
-        table = self._cache.get("resources", {})
-        urls = table.get("url", [])
-        
-        if not urls:
-            raise RuntimeError("validate_urls() ERROR: No URLs found in resources table.")
-        
+        resource_table_names = [name for name in self._cache if name != "datasets"]
+        if not resource_table_names:
+            raise RuntimeError(
+                "validate_urls() ERROR: No resource tables found. "
+                "Run a query_artifacts(dataset_id=...) drill-down query first."
+            )
+
         headers = {"User-Agent": "NDP-Validator"}
-        valid_list = []
-        
-        for url in urls:
-            try:
-                r = requests.head(
-                    url,
-                    allow_redirects=True,
-                    headers=headers,
-                    timeout=10,
-                    verify=self.verify_ssl
-                )
-                
-                if r.status_code == 405:
-                    r = requests.get(
+        validated_any = False
+
+        for table_name in resource_table_names:
+            table = self._cache.get(table_name, {})
+            urls = table.get("url", [])
+            if not urls:
+                continue
+
+            valid_list = []
+            for url in urls:
+                try:
+                    r = requests.head(
                         url,
-                        stream=True,
+                        allow_redirects=True,
                         headers=headers,
                         timeout=10,
                         verify=self.verify_ssl
                     )
-                
-                valid_list.append(200 <= r.status_code < 400)
-            
-            except (requests.exceptions.RequestException, requests.exceptions.Timeout):
-                valid_list.append(False)
-        
-        table["url_valid"] = valid_list
+
+                    if r.status_code == 405:
+                        r = requests.get(
+                            url,
+                            stream=True,
+                            headers=headers,
+                            timeout=10,
+                            verify=self.verify_ssl
+                        )
+
+                    valid_list.append(200 <= r.status_code < 400)
+
+                except (requests.exceptions.RequestException, requests.exceptions.Timeout):
+                    valid_list.append(False)
+
+            table["url_valid"] = valid_list
+            validated_any = True
+
+        if not validated_any:
+            raise RuntimeError("validate_urls() ERROR: No URLs found in any resource table.")
 
 
     # ----------------------------------------------------------------------

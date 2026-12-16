@@ -30,20 +30,20 @@ class Oceans11(Webserver):
     # ------------------------------------------------------------------
     # Initialization
     # ------------------------------------------------------------------
-    def __init__(self, url=None, params=None, **kwargs):
+    def __init__(self, url=None, **kwargs):
         """
-        Initialize the backend and optionally load data from Oceans11.
+        Initialize the backend and validate the connection to Oceans11.
+
+        No search happens here. Use `query_artifacts()` afterwards to search the catalog
+        and drill into a specific record's own database - see `get_schema()` for the
+        supported query parameters and tiered query structure.
 
         Parameters
         ----------
         url : str, optional
             Base Oceans11 catalog URL.
-        params : dict or list[dict], optional
-            Initial Tier-1 search parameters. Supported search keys include
-            q, keyword, osti_id, title, author/authors, subject/subjects,
-            doi, report_number, rows, and download_all.
         workspace : str, optional
-            Directory where downloaded catalog/Tier-2 files are stored.
+            Directory where downloaded catalog/drill-down database files are stored.
         only_validate : bool, optional
             Used by backend discovery. If True, validate local constructor
             configuration only and return without contacting Oceans11.
@@ -71,8 +71,8 @@ class Oceans11(Webserver):
         self._dataset_table_map = {}
 
         self._loaded = False
-        self.catalog_path = None # the local path for the T1 catalog. 
-        self.params = params or {}
+        self.catalog_path = None # the local path for the T1 catalog.
+        self._catalog_dsi = None # opened lazily, on the first query_artifacts() call
         self.validate_error_msg = None
 
         # Backend discovery/configuration check.  This mirrors the behavior
@@ -80,21 +80,29 @@ class Oceans11(Webserver):
         if kwargs.get("only_validate", False):
             return
 
-        # Validate connection FIRST before attempting to load data
+        # Validate connection: downloads the catalog and sets self.catalog_path
         if not self.validate_connection():
             self._loaded = False
             raise ConnectionError(self.validate_error_msg or "Failed to connect to Oceans11 catalog")
 
-        # Initial data load (only if connection is valid and params provided)
-        if self.params:
-            try:
-                self._load_initial_data(self.params)
-                self._loaded = True  # Data successfully loaded
-            except Exception as e:
-                self._loaded = False
-                raise RuntimeError(f"Failed to load initial data: {e}") from e
-        else:
-            self._loaded = True  # Backend ready, no initial data to load
+    def _ensure_catalog_dsi(self):
+        """
+        Lazily opens the downloaded catalog for querying. Deferred until the first
+        query_artifacts() call so __init__ only validates the connection.
+        """
+        if self._catalog_dsi is not None:
+            return
+
+        from dsi.dsi import DSI
+
+        try:
+            self._catalog_dsi = DSI(
+                filename=self.catalog_path,
+                backend_name="Sqlite",
+                silence_messages=True,
+            )
+        except Exception as e:
+            raise ConnectionError(f"Failed to open downloaded Oceans11 catalog: {e}") from e
 
     # ------------------------------------------------------------------
     # Connection Validation
@@ -141,7 +149,7 @@ class Oceans11(Webserver):
             # skip data retrieval if only checking connection to oceans11
             if kwargs.get("only_validate", False):
                 import shutil
-                shutil.rmtree(info["folder_hash"] + "/")
+                shutil.rmtree(Path(self.workspace) / info["folder_hash"], ignore_errors=True)
 
             self.catalog_path = local_path
             return True
@@ -151,107 +159,158 @@ class Oceans11(Webserver):
             return False
 
     # ------------------------------------------------------------------
-    # Initial Data Load
+    # Tiered Query Helpers (used by query_artifacts())
     # ------------------------------------------------------------------
-    def _load_initial_data(self, params):
+    def _query_tier1(self, search_kwargs):
         """
-        Fetch datasets/resources from the downloaded Oceans11 catalog.
+        Tier 1: search the local catalog. Merges newly matched records into the
+        'records' table (deduplicated by osti_id, falling back to doi then title)
+        and recomputes 'filesystem' from the full merged record set. Does NOT
+        download any Tier-2 database - see _query_tier2() for that.
 
-        ``params`` may be a dict for one Tier-1 query or a list of dicts for
-        multiple Tier-1 queries whose results are merged and deduplicated.
+        Parameters
+        ----------
+        search_kwargs : dict
+            See get_schema() for supported keys. May contain:
+                - download_all : bool - fetch every Tier-1 record, bypassing filters
+                - queries : list of dict - multiple independent queries, OR-combined
+                - otherwise: a single search query (q/keyword, osti_id, title,
+                  author/authors, subject/subjects, doi, report_number, rows)
+
+        Returns
+        -------
+        OrderedDict
+            Columns -> list of values, for only the records matched by this call.
         """
-        if isinstance(params, dict):
-            query_list = [params]
-        elif isinstance(params, list) and all(
-            isinstance(query, dict) for query in params
-        ):
-            query_list = params
-        else:
-            raise TypeError("params must be a dict or a list of dicts")
+        self._ensure_catalog_dsi()
 
-        from dsi.dsi import DSI
-
-        self._catalog_dsi = DSI(
-            filename=self.catalog_path,
-            backend_name="Sqlite",
-            silence_messages=True,
-        )
-
-        download_all = any(
-            bool(query_params.get("download_all", False))
-            for query_params in query_list
-        )
+        search_kwargs = dict(search_kwargs)
+        download_all = bool(search_kwargs.pop("download_all", False))
+        queries = search_kwargs.pop("queries", None)
 
         if download_all:
-            unique_records = self._run_all_records_query()
+            new_records = self._run_all_records_query()
+        elif queries is not None:
+            if not (isinstance(queries, list) and all(isinstance(q, dict) for q in queries)):
+                raise TypeError("'queries' must be a list of dicts")
+            new_records = []
+            for query_params in queries:
+                new_records.extend(self._run_single_query(query_params))
         else:
-            all_records = []
+            new_records = self._run_single_query(search_kwargs)
 
-            for query_params in query_list:
-                all_records.extend(
-                    self._run_single_query(query_params)
-                )
+        unique_new = self._deduplicate_records(new_records)
 
-            unique_records = self._deduplicate_records(all_records)
+        existing_rows = self._table_to_rows(self._cache.get("records", OrderedDict()))
+        merged_rows = self._deduplicate_records(existing_rows + unique_new)
+        self._cache["records"] = self._rows_to_table(merged_rows)
 
-        # ---------------------------------------------------
-        # Tier 1
-        # ---------------------------------------------------
+        # Recompute (not incrementally merge) the filesystem table from the
+        # full merged record set - cheap, since the catalog is already local.
+        filesystem_name, filesystem_data = self._load_filesystem_table(merged_rows)
+        self._cache[filesystem_name] = filesystem_data
+        self._tier1_tables = ["records", filesystem_name]
 
-        # Selected records are the primary Tier-1 table.
-        self._cache["records"] = self._rows_to_table(unique_records)
+        self._update_dataset_maps(merged_rows)
+        self._loaded = True
 
-        # Load only the filesystem rows associated with the
-        # selected records. Preserve the actual catalog table name.
-        filesystem_name, filesystem_data = (
-            self._load_filesystem_table(unique_records)
+        return self._rows_to_table(unique_new)
+
+    def _query_tier2(self, dataset_id):
+        """
+        Tier 2: drill down into one Tier-1 record's Tier-2 database. Downloads
+        and loads that database's tables (prefixed by a derived database name),
+        and persists t2db_path/t2db_name back into the cached 'records' row.
+
+        Parameters
+        ----------
+        dataset_id : str
+            osti_id or title of a record already found via a Tier 1 query.
+
+        Returns
+        -------
+        OrderedDict
+            Table name -> table data (OrderedDict of columns), for each table
+            newly loaded from this record's Tier-2 database.
+        """
+        identifier_str = str(dataset_id)
+        record = (
+            self._dataset_id_map.get(identifier_str)
+            or self._dataset_title_map.get(identifier_str)
         )
 
-        self._cache[filesystem_name] = filesystem_data
-
-        # ---------------------------------------------------
-        # Tier 2
-        # ---------------------------------------------------
-
-        # Load Tier-2 databases in the same order that their
-        # corresponding rows appear in records.
-        for record in unique_records:
-            t2db_url = record.get("t2db_url")
-
-            if not t2db_url:
-                continue
-
-            t2db_path = self._download_t2_db(t2db_url)
-
-            record["t2db_path"] = t2db_path
-            record["t2db_name"] = self._derive_t2_db_name(
-                record,
-                t2db_path,
+        if record is None:
+            raise ValueError(
+                f"No record found for dataset_id='{dataset_id}'. "
+                "Run a query_artifacts() search first to find a valid osti_id or title."
             )
 
-            self._load_t2_tables(
-                record,
-                t2db_path,
-            )
+        t2db_url = record.get("t2db_url")
+        if not t2db_url:
+            raise ValueError(f"Record '{dataset_id}' has no associated database of its own.")
 
-        # Rebuild records so the T2 path/name information added above
-        # is included. Reassigning an existing OrderedDict key does
-        # not move it, so records remains first.
-        self._cache["records"] = self._rows_to_table(unique_records)
+        t2db_path = self._download_t2_db(t2db_url)
+        db_name = self._derive_t2_db_name(record, t2db_path)
 
+        record["t2db_path"] = t2db_path
+        record["t2db_name"] = db_name
+
+        loaded_tables = self._load_t2_tables(record, t2db_path)
+
+        self._update_records_table_fields(
+            identifier_str,
+            {"t2db_path": t2db_path, "t2db_name": db_name},
+        )
+
+        self._loaded = True
+
+        return OrderedDict(
+            (table_name, self._cache[table_name]) for table_name in loaded_tables
+        )
+
+    def _update_dataset_maps(self, rows):
+        """Rebuilds `_dataset_id_map`/`_dataset_title_map` from the merged record rows."""
         self._dataset_id_map = {
             str(row.get("osti_id")): row
-            for row in unique_records
+            for row in rows
             if row.get("osti_id") is not None
         }
-
         self._dataset_title_map = {
             str(row.get("title")): row
-            for row in unique_records
+            for row in rows
             if row.get("title") is not None
         }
 
-        self._loaded = True
+    def _update_records_table_fields(self, identifier_str, updates):
+        """
+        Persists field updates (e.g. t2db_path/t2db_name) into the cached 'records'
+        table for the one row matching `identifier_str` by osti_id or title.
+        """
+        records = self._cache.get("records")
+        if not records or "osti_id" not in records:
+            return
+
+        titles = records.get("title", [None] * len(records["osti_id"]))
+
+        for idx, osti_id in enumerate(records["osti_id"]):
+            if str(osti_id) == identifier_str or str(titles[idx]) == identifier_str:
+                for field, value in updates.items():
+                    if field not in records:
+                        records[field] = [None] * len(records["osti_id"])
+                    records[field][idx] = value
+                break
+
+    def _table_to_rows(self, table):
+        """
+        Inverse of `_rows_to_table`: convert a column-oriented OrderedDict back to a
+        list of row dicts. Used to merge newly fetched rows into an existing cache table.
+        """
+        if not table:
+            return []
+
+        columns = list(table.keys())
+        num_rows = len(next(iter(table.values()), []))
+        return [{c: table[c][i] for c in columns} for i in range(num_rows)]
 
 
 
@@ -715,56 +774,98 @@ class Oceans11(Webserver):
         return pd.DataFrame(table)
 
     def get_schema(self):
-        """Return a lightweight CREATE TABLE-style schema for cached tables."""
-        schema_lines = []
+        """
+        Returns a description of query_artifacts()'s tiered query structure: the
+        parameters supported at each tier, and the shape of what each tier returns.
 
-        for table_name, table in self._cache.items():
-            columns = []
-            for column_name, values in table.items():
-                dtype = "TEXT"
-                for value in values:
-                    if value is None:
-                        continue
-                    if isinstance(value, bool):
-                        dtype = "BOOLEAN"
-                    elif isinstance(value, int):
-                        dtype = "INTEGER"
-                    elif isinstance(value, float):
-                        dtype = "REAL"
-                    elif isinstance(value, (dict, list, tuple, set)):
-                        dtype = "OBJECT"
-                    else:
-                        dtype = "TEXT"
-                    break
+        Unlike SQL backends, this does not depend on self._cache - it is available
+        immediately after __init__, before any query has been run.
 
-                columns.append(f"    {column_name} {dtype}")
-
-            schema_lines.append(
-                f"CREATE TABLE {table_name} (\n"
-                + ",\n".join(columns)
-                + "\n);"
-            )
-
-        return "\n\n".join(schema_lines)
+        Return : str
+        """
+        return (
+            "Oceans11 backend (DSI-based catalog) - query_artifacts() reference\n"
+            "----------------------------------------------------------------------\n"
+            "Note: `workspace` (download directory) is a constructor kwarg, not a\n"
+            "query_artifacts() parameter - pass it to Oceans11(workspace=...).\n"
+            "\n"
+            "Search the local catalog (any kwargs other than 'dataset_id'):\n"
+            "    q / keyword  : str            - general keyword search across common fields\n"
+            "    osti_id      : str            - exact OSTI identifier\n"
+            "    title        : str            - partial title match\n"
+            "    author(s)    : str            - partial author match\n"
+            "    subject(s)   : str            - partial subject match\n"
+            "    doi          : str            - exact DOI\n"
+            "    report_number: str            - exact report number\n"
+            "    rows         : int            - max number of records (default 20)\n"
+            "    download_all : bool           - fetch every record in the catalog, bypassing other filters\n"
+            "    queries      : list[dict]     - multiple independent queries combined with\n"
+            "                                    OR logic, deduplicated by osti_id (falling back\n"
+            "                                    to doi, then title). Each dict uses the keys above.\n"
+            "    Example : query_artifacts(title='heat', rows=5)\n"
+            "    Returns : OrderedDict (column name -> list of values) of only the newly matched records.\n"
+            "    Cache   : merges into 'records', and recomputes 'filesystem' from all selected records.\n"
+            "\n"
+            "Drill-down into one record's own database:\n"
+            "    dataset_id   : str  - osti_id or title of a record already found via search\n"
+            "    Example : query_artifacts(dataset_id='2571471')\n"
+            "    Returns : OrderedDict keyed by table name -> table data (OrderedDict of columns).\n"
+            "              A record's own database can contain multiple tables, so this is nested -\n"
+            "              one entry per table loaded from that record's database.\n"
+            "    Cache   : creates/updates '<derived_db_name>_<table_name>' entries in self._cache\n"
+            "              for every table in that record's own database, and persists\n"
+            "              t2db_path/t2db_name back into the matching 'records' row.\n"
+            "\n"
+            "After any query_artifacts() call, use list(), summary(), display(), or get_table()\n"
+            "to explore cached tables before deciding on the next query.\n"
+        )
 
 
     # ------------------------------------------------------------------
     # Query Interface
     # ------------------------------------------------------------------
-    def query_artifacts(self, query, dict_return=True, **kwargs):
+    def query_artifacts(self, **kwargs):
         """
-        Public query() is not supported for Oceans11 because it is non-SQL.
+        Tiered query interface for retrieving Oceans11 metadata. Each call merges its
+        results into self._cache so prior tiers remain available via list(), summary(),
+        display(), and get_table(). See get_schema() for the full parameter reference.
 
-        The private Tier-1 catalog search remains SQL-backed internally, but
-        users should use find(), search(), find_relation(), or get_table().
+        Search - any kwargs other than 'dataset_id':
+            q/keyword, osti_id, title, author(s), subject(s), doi, report_number, rows,
+            download_all, queries
+                -> merges matching records into 'records', recomputes 'filesystem'
+                -> returns only the records newly matched by this call
+
+        Drill-down - kwarg 'dataset_id':
+                -> downloads and loads that one record's own database tables
+                   (prefixed '<derived_db_name>_<table_name>'), persists t2db_path/
+                   t2db_name into the matching 'records' row
+                -> returns a nested OrderedDict: table name -> table data
+
+        Parameters
+        ----------
+        `**kwargs` : dict
+            Search or drill-down parameters - see get_schema().
+
+        Returns
+        -------
+        OrderedDict
+
+        Raises
+        ------
+        ValueError
+            If called with no keyword arguments.
         """
-        raise NotImplementedError(
-            "query() is not supported for Oceans11 backend - it is a non-SQL backend.\n\n"
-            "Use these methods instead:\n"
-            "  dsi.find(...)             # Search for values\n"
-            "  dsi.search(...)           # Search across backend data\n"
-            "  dsi.get_table(...)        # Retrieve a cached table\n"
-        )
+        if not kwargs:
+            raise ValueError(
+                "query_artifacts() requires at least one keyword argument.\n"
+                "See get_schema() for the supported parameters and tiered query structure."
+            )
+
+        if "dataset_id" in kwargs:
+            return self._query_tier2(kwargs["dataset_id"])
+
+        return self._query_tier1(kwargs)
 
     # ------------------------------------------------------------------
     # Artifact Processing
@@ -773,7 +874,7 @@ class Oceans11(Webserver):
         """
         Return all cached Oceans11 data for export/process.
 
-        Includes Tier-1 catalog tables and loaded Tier-2 tables.
+        Includes catalog-level tables and any drilled-into record tables.
         """
         if not self._loaded:
             return OrderedDict()
@@ -1302,11 +1403,12 @@ class Oceans11(Webserver):
         self._dataset_title_map.clear()
         self._dataset_table_map.clear()
 
-        if hasattr(self, "_catalog_dsi"):
+        if self._catalog_dsi is not None:
             try:
                 self._catalog_dsi.close()
             except Exception:
                 pass
+            self._catalog_dsi = None
 
         self.catalog_path = None
         self._loaded = False

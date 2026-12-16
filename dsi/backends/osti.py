@@ -27,43 +27,16 @@ class OSTI(Webserver):
     # ----------------------------
     # Initialization
     # ----------------------------    
-    def __init__(self, url=None, params=None, **kwargs):
+    def __init__(self, url=None, **kwargs):
         """
-        Initialize backend and optionally load data from REST API.
+        Initialize backend and validate the connection to the OSTI REST API.
+
+        No data is loaded here. Use `query_artifacts()` afterwards to search/retrieve data -
+        see `get_schema()` for the supported query parameters and return shape.
 
         `url` : str, optional
             Base OSTI URL. If None, a default OSTI endpoint is used.
 
-        `params` : dict, optional
-            Dictionary of initial query parameters used to fetch data from OSTI.
-
-            Supported keys:
-                - "q",
-                - "osti_id",
-                - "doi",
-                - "fulltext",
-                - "biblio",
-                - "author",
-                - "title",
-                - "identifier",
-                - "sponsor_org",
-                - "research_org",
-                - "contributing_org",
-                - "source_id",
-                - "publication_date_start",
-                - "publication_date_end",
-                - "entry_date_start",
-                - "entry_date_end",
-                - "language",
-                - "country",
-                - "site_ownership_code",
-                - "subject",
-                - "has_fulltext",
-                - "sort",
-                - "order",
-                - "rows",
-                - "page",
-        
         `**kwargs` : dict
             Additional keyword arguments.
 
@@ -71,7 +44,10 @@ class OSTI(Webserver):
                 API key for authentication
             - verify_ssl : bool, optional
                 Toggle SSL verification (default False)
-        """        
+            - only_validate : bool, optional
+                If True, skips automatic connection validation in __init__
+                (caller is expected to call validate_connection() explicitly)
+        """
 
         DEFAULT_URL = "https://www.osti.gov/api/v1"
         base_url = url or DEFAULT_URL
@@ -96,36 +72,18 @@ class OSTI(Webserver):
         if self.api_key:
             self.headers["Authorization"] = self.api_key
 
-        # skip data retrieval if only checking connection to osti
+        # In-memory storage (DSI format, populated via query_artifacts())
+        self._cache = OrderedDict()
+        self._loaded = False
+        self.validate_error_msg = None
+
+        # skip auto-validation if only probing/constructing; caller validates manually
         if kwargs.get("only_validate", False):
             return
 
-        # In-memory storage (DSI format)
-        self._cache = OrderedDict()
-
-        self._loaded = False
-        self.params = params or {}
-        self.validate_error_msg = None
-
-        # Validate connection FIRST before attempting to load data
         if not self.validate_connection():
-            self._loaded = False
             raise ConnectionError(self.validate_error_msg or f"Unable to connect to OSTI API at {self.base_url}")
 
-        # Initial data load (only if connection is valid and params provided)
-        if self.params:
-            try:
-                self._load_initial_data(self.params)
-                self._loaded = True  # Data successfully loaded
-            except Exception as e:
-                self._loaded = False
-                raise RuntimeError(f"Failed to load initial data: {e}") from e
-        else:
-            self._loaded = True  # Backend ready, no initial data to load
-
-    # ----------------------------------------------------------------------
-    # Connection Validation
-    # ----------------------------------------------------------------------
     # ----------------------------------------------------------------------
     # Connection Validation
     # ----------------------------------------------------------------------
@@ -174,38 +132,44 @@ class OSTI(Webserver):
 
 
     # ---------------------------------------------------
-    # Initial Data Load
+    # Query Helper (used by query_artifacts())
     # ---------------------------------------------------
-    def _load_initial_data(self, params):
+    def _query_records(self, search_kwargs):
         """
-        Fetch records from OSTI API and store in memory.
+        Fetch records from OSTI API and merge them into the 'records' cache table.
 
-        params can be:
-            dict       -> one OSTI request
-            list[dict] -> multiple OSTI requests merged into one records table
+        `search_kwargs` : dict
+            See get_schema() for supported keys. May contain:
+                - queries : list of dict - multiple independent queries, OR-combined
+                - otherwise: a single search query (q, osti_id, doi, author, title, etc.)
+
+        Returns
+        -------
+        OrderedDict
+            Columns -> list of values, for only the records matched by this call.
         """
-
-        if isinstance(params, dict):
-            query_list = [params]
-
-        elif isinstance(params, list) and all(isinstance(p, dict) for p in params):
-            query_list = params
-
-        else:
-            raise TypeError("params must be a dict or a list of dicts")
+        search_kwargs = dict(search_kwargs)
+        queries = search_kwargs.pop("queries", None)
 
         all_records = []
-
-        for query_params in query_list:
-            records = self._run_single_query(query_params)
-            all_records.extend(records)
+        if queries is not None:
+            if not (isinstance(queries, list) and all(isinstance(q, dict) for q in queries)):
+                raise TypeError("'queries' must be a list of dicts")
+            for query_params in queries:
+                all_records.extend(self._run_single_query(query_params))
+        else:
+            all_records.extend(self._run_single_query(search_kwargs))
 
         unique_records = self._deduplicate_records(all_records)
+        new_rows = self._extract_tables(unique_records)
 
-        record_rows = self._extract_tables(unique_records)
-        self._cache["records"] = self._rows_to_table(record_rows)
+        existing_rows = self._table_to_rows(self._cache.get("records", OrderedDict()))
+        merged_rows = self._deduplicate_records(existing_rows + new_rows)
+        self._cache["records"] = self._rows_to_table(merged_rows)
 
         self._loaded = True
+
+        return self._rows_to_table(new_rows)
 
     def _run_single_query(self, params):
         """
@@ -307,9 +271,9 @@ class OSTI(Webserver):
 
         return unique_records    
 
-# ---------------------------------------------------
-# API Helpers
-# ---------------------------------------------------   
+    # ---------------------------------------------------
+    # API Helpers
+    # ---------------------------------------------------   
     def _request(self, endpoint, params=None):
         """
         Execute GET request against OSTI API.
@@ -482,6 +446,30 @@ class OSTI(Webserver):
 
         return table
 
+
+    def _table_to_rows(self, table):
+        """
+        Inverse of `_rows_to_table`: convert a column-oriented OrderedDict back to a
+        list of row dicts. Used to merge newly fetched rows into an existing cache table.
+
+        Parameters
+        ----------
+        `table` : OrderedDict
+            Column-oriented table structure
+
+        Returns
+        -------
+        list of dict
+            Row data as list of dictionaries
+        """
+        if not table:
+            return []
+
+        cols = list(table.keys())
+        num_rows = len(next(iter(table.values()), []))
+        return [{c: table[c][i] for c in cols} for i in range(num_rows)]
+
+
     # ----------------------------------------------------------------------
     # Terminal Methods
     # ----------------------------------------------------------------------
@@ -524,75 +512,90 @@ class OSTI(Webserver):
 
     def get_schema(self):
         """
-        Return a lightweight schema description of cached tables from OSTI.
+        Returns a description of query_artifacts()'s search parameters and return shape.
+
+        Unlike SQL backends, this does not depend on self._cache - it is available
+        immediately after __init__, before any query has been run.
 
         Return : str
-            Each table's structural schema is combined into one large string.
         """
-        schema_lines = []
-        for table_name, table in self._cache.items():
-            cols = []
-            for col_name, values in table.items():
-                dtype = "TEXT"
-                for v in values:
-                    if v is None:
-                        continue
-
-                    if isinstance(v, bool):
-                        dtype = "BOOLEAN"
-                    elif isinstance(v, int):
-                        dtype = "INTEGER"
-                    elif isinstance(v, float):
-                        dtype = "REAL"
-                    elif isinstance(v, (dict, list, tuple, set)):
-                        dtype = "OBJECT"
-                    else:
-                        dtype = "TEXT"
-
-                    break
-
-                cols.append(f"    {col_name} {dtype}")
-
-            create_stmt = (
-                f"CREATE TABLE {table_name} (\n"
-                + ",\n".join(cols)
-                + "\n);"
-            )
-            schema_lines.append(create_stmt)
-
-        return "\n\n".join(schema_lines)
+        return (
+            "OSTI backend (REST-based) - query_artifacts() reference\n"
+            "-----------------------------------------------------------\n"
+            "Single-tier search - any combination of these kwargs:\n"
+            "    q                      : str      - general keyword search\n"
+            "    osti_id                : str|int  - direct record lookup (via /records/{osti_id}\n"
+            "                                         if supplied alone; otherwise a filter on /records)\n"
+            "    doi                    : str      - Digital Object Identifier\n"
+            "    fulltext               : str      - searches available document full text\n"
+            "    biblio                 : str      - searches bibliographic information\n"
+            "    author                 : str      - searches by author\n"
+            "    title                  : str      - searches within record titles\n"
+            "    identifier             : str      - searches report/contract identifiers\n"
+            "    sponsor_org            : str      - sponsoring organization\n"
+            "    research_org           : str      - organization that conducted the research\n"
+            "    contributing_org       : str      - contributing organization\n"
+            "    source_id              : str      - OSTI source identifier\n"
+            "    publication_date_start : str      - MM/DD/YYYY\n"
+            "    publication_date_end   : str      - MM/DD/YYYY\n"
+            "    entry_date_start       : str      - MM/DD/YYYY\n"
+            "    entry_date_end         : str      - MM/DD/YYYY\n"
+            "    language               : str\n"
+            "    country                : str      - country of publication\n"
+            "    site_ownership_code    : str\n"
+            "    subject                : str\n"
+            "    has_fulltext           : bool\n"
+            "    sort                   : str      - field to sort by\n"
+            "    order                  : str      - 'asc' or 'desc'\n"
+            "    rows                   : int      - results per page (default 20)\n"
+            "    page                   : int      - page number (default 1)\n"
+            "    queries                : list[dict] - multiple independent queries combined with\n"
+            "                                           OR logic, deduplicated by osti_id (falling back\n"
+            "                                           to doi, then title). Each dict uses the keys above.\n"
+            "    Example : query_artifacts(author='Linn', title='wildfire', rows=10)\n"
+            "    Returns : OrderedDict (column name -> list of values) of only the newly matched records.\n"
+            "    Cache   : merges into the 'records' table (self._cache['records']).\n"
+            "\n"
+            "OSTI has no second tier - authors/subjects/sponsor_org/links are already flattened\n"
+            "onto each record row rather than nested in a separate sub-collection.\n"
+            "\n"
+            "After any query_artifacts() call, use list(), summary(), display(), or get_table()\n"
+            "to explore the 'records' table before deciding on the next query.\n"
+        )
 
 
     # ---------------------------------------------------
     # Query Interface (in-memory)
     # ---------------------------------------------------
-    def query_artifacts(self, query, dict_return=True, **kwargs):
+    def query_artifacts(self, **kwargs):
         """
-        Query not supported for OSTI backend (non-SQL backend).
-
-        OSTI is a read-only metadata backend that does not support SQL queries.
-        Use find(), search(), or find_relation() for searching data instead.
+        Search interface for retrieving OSTI metadata. Each call merges its results into
+        self._cache['records'] (deduplicated by osti_id, falling back to doi then title),
+        so prior results remain available via list(), summary(), display(), and get_table().
+        See get_schema() for the full parameter reference.
 
         Parameters
         ----------
-        `query` : str
-            Query string (unused)
-        `dict_return` : bool, default True
-            Return format flag (unused)
         `**kwargs` : dict
-            Additional keyword arguments (unused)
+            Search parameters - see get_schema().
+
+        Returns
+        -------
+        OrderedDict
+            Column name -> list of values, for only the records matched by this call.
 
         Raises
         ------
-        NotImplementedError
-            Always raised as OSTI does not support SQL queries.
+        ValueError
+            If called with no keyword arguments.
         """
-        raise NotImplementedError(
-            "query() is not supported for OSTI backend - it is a non-SQL backend.\n\n"
-            "Use these methods instead:\n"
-            "  dsi.find(...)             # Search for values\n"
-            "  dsi.search(...)           # Search across backend data\n"
-        )
+        if not kwargs:
+            raise ValueError(
+                "query_artifacts() requires at least one keyword argument.\n"
+                "See get_schema() for the supported parameters."
+            )
+
+        return self._query_records(kwargs)
 
 
     # ----------------------------------------------------------------------

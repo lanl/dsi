@@ -519,7 +519,7 @@ class Terminal:
         start = datetime.now(UTC)
         if interaction_type in ['query']:
             # TODO query all backends together
-            if self.valid_backend(first_backend):
+            if self.valid_backend(first_backend, interaction_type='query'):
                 if "query" in first_backend.query_artifacts.__code__.co_varnames:
                     self.logger.info(f"Query to get data: {query}")
                     kwargs['query'] = query
@@ -652,7 +652,7 @@ class Terminal:
                 self.logger.error('Need to load a valid backend to be able to get its structural schema')
             raise NotImplementedError('Need to load a valid backend to be able to get its structural schema')
         backend = self.loaded_backends[0]
-        if not self.valid_backend(backend):
+        if not self.valid_backend(backend, interaction_type='query'):
             if self.debug_level != 0:
                 self.logger.error("First loaded backend needs to have data to get its structural schema")
             raise RuntimeError("First loaded backend needs to have data to get its structural schema")
@@ -1459,7 +1459,7 @@ class Terminal:
 
 
     # Internal function used to check if a backend has data
-    def valid_backend(self, backend):
+    def valid_backend(self, backend, interaction_type = None):
         parent_name = backend.__class__.__bases__[0].__name__
         if parent_name == "Filesystem":
             if backend.__class__.__name__ == "Sqlite":
@@ -1473,12 +1473,17 @@ class Terminal:
                     return True
                 return False
         elif parent_name == "Webserver":
-            # webserver backends are valid if data is loaded and connection works
-            if not backend._loaded:
+            # webserver backends are valid for 'query' once connected (query_artifacts() is
+            # what first loads data); all other interactions require data already loaded
+            if interaction_type != 'query' and not backend._loaded:
                 return False
 
-            if backend.__class__.__name__ == "Oceans11":                
-                if backend.validate_connection(only_validate=True) and backend.catalog_path is not None:
+            if backend.__class__.__name__ == "Oceans11":
+                # catalog_path is only ever set once __init__ already validated the
+                # connection successfully; re-calling validate_connection(only_validate=True)
+                # here would re-download to the same deterministic folder and then delete
+                # it, corrupting the catalog this live instance already depends on.
+                if backend.catalog_path is not None:
                     return True
                 else:
                     if self.debug_level != 0:

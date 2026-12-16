@@ -1896,46 +1896,35 @@ def test_versioning():
 @pytest.fixture(scope="module")
 def ndp_dsi_basic():
     """Shared NDP DSI instance for basic tests"""
-    dsi = DSI(backend_name="NDP", params={"keywords": "climate", "limit": 10})
+    dsi = DSI(backend_name="NDP")
+    dsi.query(keywords="climate", limit=10)
     yield dsi
     dsi.close()
 
 @pytest.fixture(scope="module")
 def ndp_dsi_multiple():
     """Shared NDP DSI instance with multiple queries"""
-    dsi = DSI(
-        backend_name="NDP",
-        params=[
-            {"keywords": "climate", "limit": 5},
-            {"keywords": "ocean", "limit": 5}
-        ]
-    )
+    dsi = DSI(backend_name="NDP")
+    dsi.query(queries=[
+        {"keywords": "climate", "limit": 5},
+        {"keywords": "ocean", "limit": 5}
+    ])
     yield dsi
     dsi.close()
 
 @pytest.fixture(scope="module")
 def ndp_dsi_organization():
     """Shared NDP DSI instance with organization filter"""
-    dsi = DSI(
-        backend_name="NDP",
-        params={
-            "organization": "California Landscape Metrics",
-            "limit": 5
-        }
-    )
+    dsi = DSI(backend_name="NDP")
+    dsi.query(organization="California Landscape Metrics", limit=5)
     yield dsi
     dsi.close()
 
 @pytest.fixture(scope="module")
 def ndp_dsi_format():
     """Shared NDP DSI instance with format filter"""
-    dsi = DSI(
-        backend_name="NDP",
-        params={
-            "formats": ["CSV", "JSON"],
-            "limit": 10
-        }
-    )
+    dsi = DSI(backend_name="NDP")
+    dsi.query(formats=["CSV", "JSON"], limit=10)
     yield dsi
     dsi.close()
 
@@ -1943,20 +1932,42 @@ def ndp_dsi_format():
 
 def test_ndp_backend():
     """Test basic NDP connection"""
-    dsi = DSI(backend_name="NDP", params={"keywords": "test", "limit": 3})
+    dsi = DSI(backend_name="NDP")
+    dsi.query(keywords="test", limit=3)
     dsi.close()
     assert True
 
 
 
 
-def test_ndp_backend_no_params():
-    """Test NDP backend initialization without params raises error"""
+def test_ndp_backend_construction_without_query():
+    """Test NDP backend construction only opens a connection; no data loaded until query()"""
+    dsi = DSI(backend_name="NDP")
+    assert dsi.main_backend_obj._loaded is False
+    assert len(dsi.main_backend_obj._cache) == 0
+    dsi.close()
+
+
+
+
+def test_ndp_backend_rejects_old_params_kwarg():
+    """Test that the old 'params' construction kwarg now raises a clear TypeError"""
     try:
-        DSI(backend_name="NDP")
-        assert False, "Should raise ValueError when params not provided"
+        DSI(backend_name="NDP", params={"keywords": "test"})
+        assert False, "Should raise TypeError for the removed 'params' kwarg"
     except TypeError:
         assert True
+
+
+
+
+def test_ndp_schema_before_query():
+    """Test dsi.schema() works for NDP even before any query has been run"""
+    dsi = DSI(backend_name="NDP")
+    schema = dsi.schema()
+    assert isinstance(schema, str)
+    assert "Search" in schema
+    dsi.close()
 
 
 
@@ -2003,17 +2014,24 @@ def test_get_table_ndp_backend(ndp_dsi_basic):
 
 
 def test_get_table_resources_ndp(ndp_dsi_basic):
-    """Test getting unified resources table from NDP"""
-    tables = ndp_dsi_basic.list(collection=True)
-    
-    if "resources" in tables:
-        df = ndp_dsi_basic.get_table(table_name="resources", collection=True)
-        assert isinstance(df, DataFrame)
-        assert 'resource_id' in df.columns
-        assert 'url' in df.columns
-        assert 'format' in df.columns
-        assert 'dataset_id' in df.columns
-        assert 'dataset_title' in df.columns
+    """Test drilling into a dataset's resources (Tier 2) and retrieving its table"""
+    datasets_df = ndp_dsi_basic.get_table("datasets", collection=True)
+    with_resources = datasets_df[datasets_df["num_resources"] > 0]
+
+    if with_resources.empty:
+        pytest.skip("No datasets in this query had resources")
+
+    target_id = with_resources.iloc[0]["id"]
+    ndp_dsi_basic.query(dataset_id=target_id)
+
+    resource_table_name = next(name for name in ndp_dsi_basic.list(collection=True) if name != "datasets")
+    df = ndp_dsi_basic.get_table(table_name=resource_table_name, collection=True)
+    assert isinstance(df, DataFrame)
+    assert 'resource_id' in df.columns
+    assert 'url' in df.columns
+    assert 'format' in df.columns
+    assert 'dataset_id' in df.columns
+    assert 'dataset_title' in df.columns
 
 
 
@@ -2078,14 +2096,21 @@ def test_ndp_organization_filter(ndp_dsi_organization):
 
 
 def test_ndp_format_filter(ndp_dsi_format):
-    """Test NDP with format filter"""
-    tables = ndp_dsi_format.list(collection=True)
-    
-    if "resources" in tables:
-        df = ndp_dsi_format.get_table("resources", collection=True)
-        if len(df) > 0:
-            formats = df['format'].dropna().unique()
-            assert any(fmt in ["CSV", "JSON"] for fmt in formats)
+    """Test NDP with format filter; a drilled-into dataset should include a CSV/JSON resource"""
+    datasets_df = ndp_dsi_format.get_table("datasets", collection=True)
+    with_resources = datasets_df[datasets_df["num_resources"] > 0]
+
+    if with_resources.empty:
+        pytest.skip("No datasets in this query had resources")
+
+    target_id = with_resources.iloc[0]["id"]
+    ndp_dsi_format.query(dataset_id=target_id)
+
+    resource_table_name = next(name for name in ndp_dsi_format.list(collection=True) if name != "datasets")
+    df = ndp_dsi_format.get_table(resource_table_name, collection=True)
+    if len(df) > 0:
+        formats = df['format'].dropna().unique()
+        assert any(fmt in ["CSV", "JSON"] for fmt in formats)
 
 
 
@@ -2102,11 +2127,11 @@ def test_ndp_multiple_queries(ndp_dsi_multiple):
 
 
 def test_query_ndp_not_supported(ndp_dsi_basic):
-    """Test that query() is not supported on NDP backend"""
+    """Test that a bare SQL-style query() string fails on NDP (needs search kwargs instead)"""
     try:
         ndp_dsi_basic.query("SELECT * FROM datasets")
-        assert False, "Should raise NotImplementedError"
-    except NotImplementedError:
+        assert False, "Should raise ValueError"
+    except ValueError:
         assert True
 
 
@@ -2115,11 +2140,12 @@ def test_query_ndp_not_supported(ndp_dsi_basic):
 def test_close_ndp_backend():
     """Test connection management"""
     for i in range(3):
-        dsi = DSI(backend_name="NDP", params={"keywords": "test", "limit": 2})
+        dsi = DSI(backend_name="NDP")
+        dsi.query(keywords="test", limit=2)
         df = dsi.get_table("datasets", collection=True)
         assert df is not None
         dsi.close()
-    
+
     assert True
 
 
@@ -2127,14 +2153,9 @@ def test_close_ndp_backend():
 
 def test_ndp_empty_results():
     """Test NDP with query that returns no results"""
-    dsi = DSI(
-        backend_name="NDP",
-        params={
-            "keywords": "zzzzznonexistentkeywordzzzzz",
-            "limit": 10
-        }
-    )
-    
+    dsi = DSI(backend_name="NDP")
+    dsi.query(keywords="zzzzznonexistentkeywordzzzzz", limit=10)
+
     tables = dsi.list(collection=True)
     
     if "datasets" in tables:
@@ -2153,11 +2174,11 @@ def test_ndp_empty_results():
 
 
 def test_ndp_schema(ndp_dsi_basic):
-    """Test schema() on NDP backend returns CREATE TABLE statements"""
+    """Test schema() on NDP backend returns the tiered query_artifacts() reference"""
     schema = ndp_dsi_basic.schema()
     assert isinstance(schema, str)
-    assert "CREATE TABLE" in schema
-    assert "datasets" in schema
+    assert "query_artifacts" in schema
+    assert "dataset_id" in schema
 
 
 

@@ -4,8 +4,16 @@ NDP Backend Function Tests
 Essential tests for NDP backend core functionality.
 
 Remote-server calls are minimized by sharing NDP instances through
-module-scoped pytest fixtures. Tests that close or otherwise invalidate
-an instance use dedicated fixtures.
+module-scoped pytest fixtures. Tests that close, query, or otherwise mutate
+shared state in a way that could affect sibling tests use dedicated fixtures
+or standalone instances instead.
+
+NDP() only opens/validates a connection (no data loaded). query_artifacts()
+is the tiered search entry point:
+    - Tier 1 (search): keywords/creator/organization/license/tags/group/formats/
+      limit/id/queries -> merges into the 'datasets' cache table
+    - Tier 2 (drill-down): dataset_id -> creates/updates a dedicated
+      '<dataset_name>_resources' cache table
 """
 
 from collections import OrderedDict
@@ -29,12 +37,8 @@ def backend():
     Using one broad query avoids repeatedly sending equivalent queries to the
     remote server. Do not call close() on this fixture from an individual test.
     """
-    instance = NDP(
-        params={
-            "keywords": "climate temperature data",
-            "limit": 10,
-        }
-    )
+    instance = NDP()
+    instance.query_artifacts(keywords="climate temperature data", limit=10)
 
     yield instance
 
@@ -50,8 +54,9 @@ def filtered_backend():
     backend can be reused by every test that exercises filtered loading and
     deduplication.
     """
-    instance = NDP(
-        params=[
+    instance = NDP()
+    instance.query_artifacts(
+        queries=[
             {
                 "keywords": "climate",
                 "organization": "California Landscape Metrics",
@@ -64,7 +69,7 @@ def filtered_backend():
             },
             {
                 "keywords": "data",
-                "groups": ["data_hub_cc_wstc"],
+                "group": ["data_hub_cc_wstc"],
                 "limit": 5,
             },
             {
@@ -91,11 +96,10 @@ def filtered_backend():
 @pytest.fixture(scope="module")
 def empty_backend():
     """Shared backend for tests requiring an empty query result."""
-    instance = NDP(
-        params={
-            "keywords": "zzzzznonexistentkeywordzzzzz",
-            "limit": 10,
-        }
+    instance = NDP()
+    instance.query_artifacts(
+        keywords="zzzzznonexistentkeywordzzzzz",
+        limit=10,
     )
 
     yield instance
@@ -107,8 +111,18 @@ def empty_backend():
 # 1) Initialization & Connection
 # =============================================================================
 
-def test_ndp_initialization(backend):
-    """Test NDP backend initializes correctly."""
+def test_ndp_init_is_connection_only():
+    """Test that NDP() only validates a connection; no data is loaded yet."""
+    instance = NDP()
+
+    assert instance._loaded is False
+    assert len(instance._cache) == 0
+
+    instance.close()
+
+
+def test_ndp_loaded_after_query(backend):
+    """Test that query_artifacts() populates the cache."""
     assert backend._loaded is True
     assert len(backend._cache) > 0
     assert "datasets" in backend._cache
@@ -123,36 +137,62 @@ def test_ndp_validate_connection(backend):
 # 2) Data Loading & Structure
 # =============================================================================
 
-def test_ndp_unified_resources_table(backend):
-    """Test that resources from all datasets are in one unified table."""
-    table_names = list(backend._cache.keys())
+def test_ndp_tier2_creates_dedicated_resources_table(backend):
+    """Test that drilling into a dataset creates a dedicated per-dataset resources table."""
+    datasets = backend._cache["datasets"]
 
-    assert "datasets" in table_names
+    target_id = None
+    for dataset_id, num_resources in zip(datasets["id"], datasets["num_resources"]):
+        if num_resources:
+            target_id = dataset_id
+            break
 
-    if "resources" not in table_names:
-        pytest.skip("The query returned no resource records")
+    if target_id is None:
+        pytest.skip("No datasets in this query had resources")
 
-    resources = backend._cache["resources"]
+    resources = backend.query_artifacts(dataset_id=target_id)
 
     assert "dataset_id" in resources
     assert "resource_id" in resources
     assert "url" in resources
+    assert all(d_id == target_id for d_id in resources["dataset_id"])
 
-    datasets = backend._cache["datasets"]
-    dataset_ids = set(datasets["id"])
-    resource_dataset_ids = set(resources["dataset_id"])
-
-    assert resource_dataset_ids.issubset(dataset_ids)
+    resource_table_names = [name for name in backend.list(collection=True) if name != "datasets"]
+    assert len(resource_table_names) >= 1
 
 
 # =============================================================================
 # 3) Query Operations
 # =============================================================================
 
-def test_ndp_query_artifacts_not_supported(backend):
-    """Test that query_artifacts raises NotImplementedError."""
-    with pytest.raises(NotImplementedError):
-        backend.query_artifacts("SELECT * FROM datasets")
+def test_ndp_query_artifacts_requires_kwargs():
+    """Test that query_artifacts() raises ValueError when called with no arguments."""
+    instance = NDP()
+
+    with pytest.raises(ValueError):
+        instance.query_artifacts()
+
+    instance.close()
+
+
+def test_ndp_query_artifacts_merges_into_cache():
+    """Test that repeated Tier 1 query_artifacts() calls merge into the 'datasets' table."""
+    instance = NDP()
+
+    first = instance.query_artifacts(keywords="climate", limit=3)
+    first_count = len(instance._cache["datasets"]["id"])
+    assert first_count == len(first["id"])
+
+    second = instance.query_artifacts(keywords="temperature", limit=3)
+    merged_count = len(instance._cache["datasets"]["id"])
+
+    assert merged_count >= first_count
+    assert merged_count >= len(second["id"])
+
+    merged_ids = instance._cache["datasets"]["id"]
+    assert len(merged_ids) == len(set(merged_ids))
+
+    instance.close()
 
 
 def test_ndp_get_table(backend):
@@ -170,15 +210,26 @@ def test_ndp_get_table(backend):
 
 
 def test_ndp_get_schema(backend):
-    """Test get_schema returns SQL-style CREATE TABLE format."""
+    """Test get_schema returns a descriptive string of the tiered query structure."""
     schema = backend.get_schema()
 
     assert isinstance(schema, str)
-    assert "CREATE TABLE" in schema
-    assert "datasets" in schema
+    assert "query_artifacts" in schema
+    assert "dataset_id" in schema
+    assert "keywords" in schema
 
-    datasets_schema = backend.get_schema("datasets")
-    assert "CREATE TABLE datasets" in datasets_schema
+
+def test_ndp_get_schema_available_before_any_query():
+    """Test get_schema() works even before any data has been queried."""
+    instance = NDP()
+
+    schema = instance.get_schema()
+
+    assert isinstance(schema, str)
+    assert "Search" in schema
+    assert "Drill-down" in schema
+
+    instance.close()
 
 
 # =============================================================================
@@ -223,16 +274,29 @@ def test_ndp_find_relation(backend, column, relation):
 # 5) URL Validation
 # =============================================================================
 
-def test_ndp_validate_urls(backend):
-    """Test URL validation for resources table."""
-    if "resources" not in backend._cache:
-        pytest.skip("The query returned no resource records")
+def test_ndp_validate_urls():
+    """Test URL validation for a resource table created via a dataset_id drill-down."""
+    instance = NDP()
+    datasets = instance.query_artifacts(keywords="climate", limit=5)
 
-    backend.validate_urls()
+    target_id = None
+    for dataset_id, num_resources in zip(datasets["id"], datasets["num_resources"]):
+        if num_resources:
+            target_id = dataset_id
+            break
 
-    resources_table = backend._cache["resources"]
+    if target_id is None:
+        instance.close()
+        pytest.skip("No datasets in this query had resources")
+
+    instance.query_artifacts(dataset_id=target_id)
+    instance.validate_urls()
+
+    resource_table_name = next(name for name in instance._cache if name != "datasets")
+    resources_table = instance._cache[resource_table_name]
 
     if "url" not in resources_table or len(resources_table["url"]) == 0:
+        instance.close()
         pytest.skip("The resources table contains no URLs")
 
     assert "url_valid" in resources_table
@@ -240,6 +304,8 @@ def test_ndp_validate_urls(backend):
         isinstance(value, bool)
         for value in resources_table["url_valid"]
     )
+
+    instance.close()
 
 
 # =============================================================================
@@ -323,12 +389,8 @@ def test_ndp_close():
     This test must use its own instance because close() destructively mutates
     the backend and would invalidate a shared fixture.
     """
-    backend = NDP(
-        params={
-            "keywords": "climate",
-            "limit": 1,
-        }
-    )
+    backend = NDP()
+    backend.query_artifacts(keywords="climate", limit=1)
 
     assert backend._loaded is True
     assert len(backend._cache) > 0

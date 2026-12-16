@@ -1,5 +1,9 @@
 from dsi.dsi import DSI
 
+# Backends refactored to a connection-only constructor + dsi.query(**params) search.
+# Other webserver backends still accept search params directly at construction time.
+_QUERY_FIRST_BACKENDS = {"NDP", "OSTI", "Oceans11"}
+
 
 def query_webserver(entry, fields, webserver_crosswalk, log_fn=print):
     '''
@@ -26,7 +30,16 @@ def query_webserver(entry, fields, webserver_crosswalk, log_fn=print):
         return None, {}
 
     try:
-        d = DSI(backend_name=backend_name, params=params, silence_messages=True)
+        if backend_name in _QUERY_FIRST_BACKENDS:
+            # These backends only open/validate a connection at construction time;
+            # the search itself goes through query_artifacts()/dsi.query() instead.
+            # This performs the initial search only - it never drills into a
+            # specific record (dataset_id=...), so per-record detail tables
+            # (e.g. Oceans11's own-database tables) are intentionally not fetched here.
+            d = DSI(backend_name=backend_name, silence_messages=True)
+            d.query(collection=True, **params)
+        else:
+            d = DSI(backend_name=backend_name, params=params, silence_messages=True)
     except Exception as e:
         log_fn(f"'{backend_name}' query failed: {e}")
         return None, {}
@@ -64,8 +77,10 @@ def query_webserver(entry, fields, webserver_crosswalk, log_fn=print):
             primary_df = df
         else:
             # Only tag fed_parent_id for backends whose secondary table mixes rows from multiple
-            # parent records (NDP/RCSBPDB/Zenodo "resources"). Oceans11's Tier-2 tables are already
-            # dedicated to one record each (named "<t2db_name>_<table>") - no FK needed, nothing to add.
+            # parent records (RCSBPDB/Zenodo "resources"). NDP no longer produces a secondary
+            # table from a plain search (resources are per-dataset now, only fetched via an
+            # explicit dataset_id=... drill-down, which this function doesn't perform). Oceans11's
+            # 'filesystem' table is catalog-level, not per-record - no FK needed, nothing to add.
             if fk_col and fk_col in df.columns:
                 df.insert(0, "fed_parent_id", df[fk_col].astype(str).map(lambda v: f"{backend_name}:{v}"))
             secondary[table_name] = df

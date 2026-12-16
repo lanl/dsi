@@ -39,13 +39,13 @@ def backend(tmp_path_factory):
     workspace = tmp_path_factory.mktemp("oceans11")
 
     try:
-        instance = Oceans11(
-            params=[
-                {"osti_id": TEST_OSTI_ID, "rows": 1},
-                {"osti_id": TEST_OSTI_ID, "rows": 1},
-            ],
-            workspace=str(workspace),
-        )
+        instance = Oceans11(workspace=str(workspace))
+        # Query the same record twice to exercise Tier 1 deduplication, then
+        # drill into it so the many tests depending on loaded Tier-2 tables
+        # (_resource_tables, etc.) have data without each needing its own call.
+        instance.query_artifacts(osti_id=TEST_OSTI_ID, rows=1)
+        instance.query_artifacts(osti_id=TEST_OSTI_ID, rows=1)
+        instance.query_artifacts(dataset_id=TEST_OSTI_ID)
     except ConnectionError as e:
         pytest.skip(f"Oceans11 is unavailable: {e}")
 
@@ -95,6 +95,29 @@ def test_oceans11_invalid_url():
         )
 
 
+def test_oceans11_init_is_connection_only(tmp_path):
+    """Test that Oceans11() only validates a connection; no data is loaded yet."""
+    instance = Oceans11(workspace=str(tmp_path))
+
+    assert instance._loaded is False
+    assert len(instance._cache) == 0
+    assert instance.catalog_path is not None
+    assert instance._catalog_dsi is None
+
+    instance.close()
+
+
+def test_oceans11_schema_available_before_query():
+    """Test get_schema() works even before any query has been run (no network needed)."""
+    instance = Oceans11(only_validate=True)
+
+    schema = instance.get_schema()
+
+    assert isinstance(schema, str)
+    assert "Search" in schema
+    assert "Drill-down" in schema
+
+
 # =============================================================================
 # 2) Data Loading and Structure
 # =============================================================================
@@ -138,10 +161,16 @@ def test_oceans11_tier2_tables_loaded(backend):
         assert table_name in backend._cache
 
 
-def test_oceans11_bad_params_type(backend):
-    """Test invalid initial-data parameter types are rejected."""
+def test_oceans11_query_artifacts_requires_kwargs(backend):
+    """Test that query_artifacts() raises ValueError when called with no arguments."""
+    with pytest.raises(ValueError):
+        backend.query_artifacts()
+
+
+def test_oceans11_query_artifacts_bad_queries_type(backend):
+    """Test that query_artifacts(queries=...) rejects a non-list-of-dicts value."""
     with pytest.raises(TypeError):
-        backend._load_initial_data("not-a-dict-or-list")
+        backend.query_artifacts(queries="not-a-list-of-dicts")
 
 
 def test_oceans11_unsupported_param(backend):
@@ -160,10 +189,23 @@ def test_oceans11_invalid_rows(backend):
 # 3) Query / Table Operations
 # =============================================================================
 
-def test_oceans11_query_artifacts_not_supported(backend):
-    """Oceans11 does not expose the public SQL query interface."""
-    with pytest.raises(NotImplementedError):
-        backend.query_artifacts("SELECT * FROM records")
+def test_oceans11_query_artifacts_tiered_flow(tmp_path):
+    """Test the Tier 1 search -> Tier 2 drill-down flow end-to-end on a dedicated instance."""
+    instance = Oceans11(workspace=str(tmp_path))
+
+    tier1_result = instance.query_artifacts(osti_id=TEST_OSTI_ID, rows=1)
+    assert isinstance(tier1_result, OrderedDict)
+    assert "osti_id" in tier1_result
+    assert "records" in instance._cache
+
+    osti_id = instance._cache["records"]["osti_id"][0]
+    tier2_result = instance.query_artifacts(dataset_id=osti_id)
+    assert isinstance(tier2_result, OrderedDict)
+    assert len(tier2_result) > 0
+    for table_name in tier2_result:
+        assert table_name in instance._cache
+
+    instance.close()
 
 
 def test_oceans11_get_table(backend):
@@ -195,15 +237,14 @@ def test_oceans11_get_tier2_table(backend):
 
 
 def test_oceans11_get_schema(backend):
-    """Test get_schema returns informative CREATE TABLE-style text."""
+    """Test get_schema returns a descriptive string of the tiered query structure."""
     schema = backend.get_schema()
 
     assert isinstance(schema, str)
-    assert "CREATE TABLE records" in schema
+    assert "query_artifacts" in schema
+    assert "dataset_id" in schema
     assert "osti_id" in schema
-    assert "title" in schema
-    assert "doi" in schema
-    assert "t2db_url" in schema
+    assert "records" in schema
 
 
 # =============================================================================
