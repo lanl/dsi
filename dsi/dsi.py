@@ -170,7 +170,7 @@ class DSI:
         if self.read_only_flag:
             msg = f"Created an instance of DSI with the {backend_name} read-only backend"
         elif filename != TEMP_DB:
-            msg = f"Created an instance of DSI with the {backend_name} backend: {filename if self.database_name else ""}"
+            msg = f"Created an instance of DSI with the {backend_name} backend: {filename if self.database_name else ''}"
         else:
             msg = "Created an instance of DSI"
         logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
