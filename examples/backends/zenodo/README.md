@@ -45,7 +45,7 @@ The backend automatically builds request parameters from the user-provided `para
 The Zenodo backend currently works as a **direct backend**:
 
 ```python
-from dsi.backends.zenodo import Zenodo
+from dsi.backend.webserver.zenodo import Zenodo
 ```
 
 At this stage, Zenodo is **not yet exposed through the user-facing `DSI(backend_name="Zenodo")` wrapper** unless `dsi.py` and `core.py` are updated to include it.
@@ -71,7 +71,7 @@ until Zenodo is officially added to the supported DSI backend list.
 ### Initialize the Backend
 
 ```python
-from dsi.backends.zenodo import Zenodo
+from dsi.backend.webserver.zenodo import Zenodo
 zenodo = Zenodo(
     params={"keywords": "climate", "limit": 5},
     verify_ssl=False
@@ -122,7 +122,7 @@ zenodo.close()
 A context manager is also supported:
 
 ```python
-from dsi.backends.zenodo import Zenodo
+from dsi.backend.webserver.zenodo import Zenodo
 with Zenodo(
     params={"keywords": "climate", "limit": 5},
     verify_ssl=False
@@ -994,7 +994,7 @@ done
 
 ## Troubleshooting
 
-### `ModuleNotFoundError: No module named 'dsi.backends.zenodo'`
+### Zenodo backend import error
 
 Make sure `zenodo.py` is located here:
 
@@ -1028,7 +1028,7 @@ then Zenodo has not yet been added to the DSI wrapper backend list.
 Use the backend directly:
 
 ```python
-from dsi.backends.zenodo import Zenodo
+from dsi.backend.webserver.zenodo import Zenodo
 zenodo = Zenodo(
     params={"keywords": "climate", "limit": 3},
     verify_ssl=False
@@ -1137,7 +1137,7 @@ Run API-backed `find_relation()` calls after local filtering examples if you do 
 ## Minimal Complete Example
 
 ```python
-from dsi.backends.zenodo import Zenodo
+from dsi.backend.webserver.zenodo import Zenodo
 zenodo = Zenodo(
     params={"keywords": "climate", "limit": 3},
     verify_ssl=False

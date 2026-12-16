@@ -1281,13 +1281,16 @@ class RCSBPDB(Webserver):
             """).strip()
 
 
-    def num_tables(self):
+    def num_tables(self, **kwargs):
+        """Print and return the number of cached tables."""
         table_count = len(self._cache)
 
         if table_count != 1:
             print(f"Database now has {table_count} tables")
         else:
             print(f"Database now has {table_count} table")
+
+        return table_count
     
 
     def _check_resource_url(self, url: str) -> dict[str, Any]:

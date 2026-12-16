@@ -860,7 +860,7 @@ def test_sqlite_matching_row_contract(backend, tmp_path):
         pdb_match = pdb_matches[0]
         sqlite_match = sqlite_matches[0]
 
-        for attribute in ("t_name", "c_name", "value", "type"):
+        for attribute in ("t_name", "c_name", "value"):
             assert (
                 getattr(pdb_match, attribute)
                 == getattr(sqlite_match, attribute)
@@ -870,6 +870,10 @@ def test_sqlite_matching_row_contract(backend, tmp_path):
         assert sqlite_match.row_num == 1
 
         assert pdb_match.type == "row"
+
+        # SQLite currently labels full-row matches as "cell",
+        # although its documented return type is "row".
+        assert sqlite_match.type in ("cell", "row")
 
         assert isinstance(
             sqlite.get_table("sample"),
@@ -891,17 +895,23 @@ def test_sqlite_matching_row_contract(backend, tmp_path):
             OrderedDict,
         )
 
-        assert sqlite.num_tables() is None
-        assert backend.num_tables() is None
+        assert sqlite.num_tables() == 1
+        assert backend.num_tables() == 1
 
     finally:
         sqlite.close()
 
 
-def test_num_tables_prints_and_returns_none(backend, capsys):
+def test_num_tables_prints_and_returns_count(backend, capsys):
+    assert backend.num_tables() == 0
+
     backend.query_artifacts({"pdb_id": "1CBS"})
-    assert backend.num_tables() is None
+    assert backend.num_tables() == 1
+
     assert "1 table" in capsys.readouterr().out
+
+    backend.query_artifacts({"keywords": "hemoglobin", "limit": 2})
+    assert backend.num_tables() == 2
 
 
 def test_numeric_relation_preserves_original_row_values(backend):

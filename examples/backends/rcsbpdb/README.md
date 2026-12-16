@@ -191,7 +191,6 @@ The backend supports the following parameters through dictionary queries.
 | identifiers | Multiple PDB IDs and/or DOIs |
 | limit | Maximum number of Tier 1 discovery results |
 | start | Starting offset for Tier 1 discovery results |
-| return_type | RCSB Search API result type; defaults to `entry` |
 
 ---
 

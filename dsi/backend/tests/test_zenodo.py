@@ -921,7 +921,7 @@ def test_zenodo_validate_urls(loaded_backend):
 def test_zenodo_list_and_count(loaded_backend, capsys):
     assert loaded_backend.list(collection=True) == ["datasets", "resources"]
     assert loaded_backend.list() is None
-    assert loaded_backend.num_tables() is None
+    assert loaded_backend.num_tables() == 2
     assert "2 tables loaded" in capsys.readouterr().out
 
 

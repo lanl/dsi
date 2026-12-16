@@ -735,10 +735,13 @@ class Zenodo(Webserver):
             print(f"{name}: ({len(df)} rows, {len(df.columns)} cols)")
 
 
-    def num_tables(self):
-        """Print the number of cached tables."""
+    def num_tables(self, **kwargs):
+        """Print and return the number of cached tables."""
+        table_count = len(self._cache)
 
-        print(f"{len(self._cache)} tables loaded")
+        print(f"{table_count} tables loaded")
+
+        return table_count
 
 
     def display(self, table_name, num_rows=25, display_cols=None, **kwargs):
