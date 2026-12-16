@@ -3,7 +3,7 @@ from dsi.backend import Backend
 
 class Webserver(Backend, ABC):
     @abstractmethod
-    def __init__(self, url, **kwargs) -> None:
+    def __init__(self, **kwargs) -> None:
         pass
 
     @abstractmethod
