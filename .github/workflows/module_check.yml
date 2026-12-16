@@ -1,0 +1,23 @@
+name: module check
+
+on:
+  push:
+    branches:
+    - main
+  pull_request:
+    branches:
+    - main
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.11'
+    - name: Check every backend defines read_only & init(**kwargs)
+      run: python .github/scripts/check_modules.py backend
+    - name: Check readers define init & add_rows and writers define init & get_rows
+      if: ${{ !cancelled() }}
+      run: python .github/scripts/check_modules.py plugin
