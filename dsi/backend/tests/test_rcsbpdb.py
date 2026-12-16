@@ -1,6 +1,7 @@
 """Tests for the RCSBPDB query_artifacts webserver user API."""
 
 from collections import OrderedDict
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
@@ -64,7 +65,15 @@ def mock_request(self, endpoint, params=None):
 
 def mock_post_json(self, endpoint, payload):
     """Mock RCSB Search API POST helper."""
-    return {"result_set": [{"identifier": "1CBS"}, {"identifier": "4HHB"}]}
+
+    assert payload["return_type"] == "entry"
+
+    return {
+        "result_set": [
+            {"identifier": "1CBS"},
+            {"identifier": "4HHB"},
+        ]
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -109,10 +118,11 @@ def backend():
 # ---------------------------------------------------------------------------
 
 def test_initialization_creates_empty_ordered_cache(backend):
-    assert backend._loaded is True
+    assert not hasattr(backend, "_loaded")
     assert isinstance(backend._cache, OrderedDict)
     assert backend._cache == OrderedDict()
     assert backend.list(collection=True) == []
+    assert backend.process_artifacts() == OrderedDict()
 
 
 def test_initialization_calls_validation(monkeypatch):
@@ -127,9 +137,27 @@ def test_initialization_calls_validation(monkeypatch):
 
 
 def test_initialization_raises_when_connection_is_invalid(monkeypatch):
-    monkeypatch.setattr(RCSBPDB, "validate_connection", lambda self: False)
-    with pytest.raises(ConnectionError, match="Validating RCSBPDB connection failed"):
+    session = Mock()
+
+    monkeypatch.setattr(
+        RCSBPDB,
+        "_create_session",
+        lambda self, retries: session,
+    )
+
+    monkeypatch.setattr(
+        RCSBPDB,
+        "validate_connection",
+        lambda self: False,
+    )
+
+    with pytest.raises(
+        ConnectionError,
+        match="Validating RCSBPDB connection failed",
+    ):
         RCSBPDB()
+
+    session.close.assert_called_once_with()
 
 
 def test_only_validate_still_creates_session_and_cache():
@@ -168,14 +196,25 @@ def test_validate_connection(backend):
 
 def test_get_schema_describes_webserver_queries(backend):
     schema = backend.get_schema()
+
+    assert isinstance(schema, str)
+
     assert "Tier 1" in schema
     assert "Tier 2" in schema
     assert "pandas DataFrame" in schema
     assert "OrderedDict" in schema
     assert "pdb_id" in schema
+
     assert "Dictionary input: retrieve data from RCSB PDB" in schema
     assert "String input: search the in-memory cache" in schema
     assert "does not make an RCSB PDB API request" in schema
+
+    assert "automatically determined" in schema
+    assert "complete" in schema
+    assert "matching rows" in schema
+    assert "one-indexed" in schema
+
+    assert "return_type" not in schema
 
 
 # ---------------------------------------------------------------------------
@@ -193,6 +232,96 @@ def test_query_artifacts_discovery_returns_one_dataframe_and_caches_it(backend):
     assert isinstance(backend._cache["pdb_datasets_hemoglobin"], OrderedDict)
     assert backend.get_table("pdb_datasets_hemoglobin").equals(result)
     assert result["resource_count"].isna().all()
+
+def test_search_api_automatically_requests_entry_identifiers(
+    backend, monkeypatch
+):
+    search = Mock(
+        return_value={
+            "result_set": [
+                {"identifier": "1CBS"},
+                {"identifier": "4HHB"},
+            ]
+        }
+    )
+
+    monkeypatch.setattr(backend, "_post_json", search)
+
+    query = {
+        "keywords": "hemoglobin",
+        "limit": 2,
+    }
+
+    original_query = query.copy()
+
+    result = backend.query_artifacts(query)
+
+    search.assert_called_once()
+
+    endpoint, payload = search.call_args.args
+
+    assert endpoint == backend.ENDPOINTS["search"]
+    assert payload["return_type"] == "entry"
+    assert payload["request_options"]["paginate"]["rows"] == 2
+
+    assert query == original_query
+    assert isinstance(result, pd.DataFrame)
+    assert list(result.columns) == RCSBPDB.DATASET_SCHEMA
+
+def test_tier1_does_not_validate_resource_urls(
+    backend, monkeypatch
+):
+    validate = Mock(
+        side_effect=AssertionError("Unexpected URL validation")
+    )
+
+    monkeypatch.setattr(
+        backend,
+        "validate_urls",
+        validate,
+    )
+
+    result = backend.query_artifacts({
+        "keywords": "hemoglobin",
+        "limit": 2,
+    })
+
+    assert isinstance(result, pd.DataFrame)
+    assert not result.empty
+    assert list(result.columns) == RCSBPDB.DATASET_SCHEMA
+
+    validate.assert_not_called()
+
+def test_tier2_automatically_calls_validate_urls(
+    backend, monkeypatch
+):
+    validate = Mock(wraps=backend.validate_urls)
+
+    monkeypatch.setattr(
+        backend,
+        "validate_urls",
+        validate,
+    )
+
+    result = backend.query_artifacts({
+        "pdb_id": "1CBS",
+    })
+
+    validate.assert_called_once()
+
+    candidates = validate.call_args.args[0]
+
+    assert isinstance(candidates, pd.DataFrame)
+    assert candidates.attrs["table_name"] == "pdb_resources_1cbs"
+
+    assert isinstance(result, pd.DataFrame)
+    assert not result.empty
+    assert list(result.columns) == RCSBPDB.RESOURCE_SCHEMA
+
+    assert backend.get_table(
+        result.attrs["table_name"]
+    ).equals(result)
+
 
 def test_query_artifacts_handles_sql_style_apostrophe(backend):
     backend._cache["sample"] = OrderedDict(
@@ -256,9 +385,23 @@ def test_query_artifacts_invalid_identifier_returns_one_errors_dataframe(backend
     assert result.attrs["table_name"] in backend._cache
 
 
-def test_query_artifacts_rejects_invalid_dictionary_input(backend):
-    with pytest.raises(ValueError, match="Unsupported rcsbpdb search params"):
-        backend.query_artifacts({"not_supported": "value"})
+@pytest.mark.parametrize(
+    "query",
+    [
+        {"not_supported": "value"},
+        {"keywords": "hemoglobin", "return_type": "entry"},
+        {"keywords": "hemoglobin", "return_type": "polymer_entity"},
+        {"pdb_id": "1CBS", "return_type": "entry"},
+    ],
+)
+def test_query_artifacts_rejects_invalid_dictionary_input(backend, query):
+    with pytest.raises(
+        ValueError,
+        match="Unsupported rcsbpdb search params",
+    ):
+        backend.query_artifacts(query)
+
+    assert backend._cache == OrderedDict()
 
 
 def test_query_artifacts_rejects_empty_or_non_query_input(backend):
@@ -273,16 +416,90 @@ def test_query_artifacts_rejects_empty_or_non_query_input(backend):
 # Cached-data query behavior and exploration helpers
 # ---------------------------------------------------------------------------
 
-def test_query_artifacts_simple_string_uses_find_cell(backend):
-    backend.query_artifacts({"keywords": "hemoglobin", "limit": 2})
+def test_query_artifacts_simple_string_uses_find_cell(
+    backend, monkeypatch
+):
+    backend.query_artifacts({
+        "keywords": "hemoglobin",
+        "limit": 2,
+    })
+
+    request = Mock(
+        side_effect=AssertionError("Unexpected Data API request")
+    )
+
+    search = Mock(
+        side_effect=AssertionError("Unexpected Search API request")
+    )
+
+    monkeypatch.setattr(backend, "_request", request)
+    monkeypatch.setattr(backend, "_post_json", search)
+
     matches = backend.query_artifacts("1CBS")
 
     assert isinstance(matches, list)
     assert matches
-    assert all(match.type == "row" for match in matches)
-    assert any(match.t_name == "pdb_datasets_hemoglobin" for match in matches)
 
-def test_find_cell_returns_cell_valueobject(backend):
+    assert all(
+        isinstance(match, backend.ValueObject)
+        for match in matches
+    )
+
+    assert all(match.type == "row" for match in matches)
+    assert all(match.row_num >= 1 for match in matches)
+
+    assert all(
+        isinstance(match.value, list)
+        for match in matches
+    )
+
+    assert all(
+        len(match.value) == len(match.c_name)
+        for match in matches
+    )
+
+    assert any(
+        match.t_name == "pdb_datasets_hemoglobin"
+        for match in matches
+    )
+
+    request.assert_not_called()
+    search.assert_not_called()
+
+def test_find_cell_returns_unique_matching_rows(backend):
+    backend._cache["sample"] = OrderedDict(
+        [
+            ("dataset_id", ["1CBS", "4HHB"]),
+            ("title", ["Structure 1CBS", "Second structure"]),
+            ("description", ["Protein 1CBS", "Other protein"]),
+        ]
+    )
+
+    matches = backend.find_cell("1CBS")
+
+    assert isinstance(matches, list)
+    assert len(matches) == 1
+
+    match = matches[0]
+
+    assert isinstance(match, backend.ValueObject)
+    assert match.t_name == "sample"
+    assert match.c_name == [
+        "dataset_id",
+        "title",
+        "description",
+    ]
+
+    assert match.value == [
+        "1CBS",
+        "Structure 1CBS",
+        "Protein 1CBS",
+    ]
+
+    assert match.row_num == 1
+    assert match.type == "row"
+
+def test_find_cell_returns_row_valueobject(backend):
     backend._cache["sample"] = OrderedDict(
         [
             ("dataset_id", ["1CBS", "4HHB"]),
@@ -295,25 +512,8 @@ def test_find_cell_returns_cell_valueobject(backend):
     assert len(matches) == 1
 
     match = matches[0]
-    assert match.t_name == "sample"
-    assert match.c_name == ["dataset_id"]
-    assert match.value == "1CBS"
-    assert match.row_num == 1
-    assert match.type == "cell"
 
-def test_find_cell_returns_row_valueobject(backend):
-    backend._cache["sample"] = OrderedDict(
-        [
-            ("dataset_id", ["1CBS", "4HHB"]),
-            ("title", ["First structure", "Second structure"]),
-        ]
-    )
-
-    matches = backend.find_cell("1CBS", row=True)
-
-    assert len(matches) == 1
-
-    match = matches[0]
+    assert isinstance(match, backend.ValueObject)
     assert match.t_name == "sample"
     assert match.c_name == ["dataset_id", "title"]
     assert match.value == ["1CBS", "First structure"]
@@ -455,12 +655,21 @@ def test_find_relation_operators_and_one_indexed_rows(
     assert all(match.type == "relation" for match in matches)
 
 
-@pytest.mark.parametrize("row", [False, True])
-def test_find_cell_second_row_is_one_indexed(backend, row):
-    backend._cache["sample"] = OrderedDict([("name", ["alpha", "beta"])])
-    matches = backend.find_cell("beta", row=row)
+def test_find_cell_second_row_is_one_indexed(backend):
+    backend._cache["sample"] = OrderedDict(
+        [
+            ("name", ["alpha", "beta"]),
+            ("score", [1, 2]),
+        ]
+    )
+
+    matches = backend.find_cell("beta")
+
     assert len(matches) == 1
     assert matches[0].row_num == 2
+    assert matches[0].type == "row"
+    assert matches[0].c_name == ["name", "score"]
+    assert matches[0].value == ["beta", 2]
 
 
 def test_display_list_and_summary_use_cached_tables(backend):
@@ -624,27 +833,67 @@ def test_relation_decodes_sql_style_escaped_apostrophe(backend):
 
 
 def test_sqlite_matching_row_contract(backend, tmp_path):
-    from dsi.backends.sqlite import Sqlite
+    from dsi.backend.filesystem.sqlite import Sqlite
 
-    table = OrderedDict([("name", ["alpha", "beta"]), ("score", [1, 2])])
+    table = OrderedDict(
+        [
+            ("name", ["alpha", "beta"]),
+            ("score", [1, 2]),
+        ]
+    )
+
     backend._cache["sample"] = table
-    sqlite = Sqlite(str(tmp_path / "contract.db"))
-    try:
-        sqlite.ingest_artifacts(OrderedDict([("sample", table)]))
-        for row in (False, True):
-            pdb_match = backend.find_cell("alpha", row=row)[0]
-            sqlite_match = sqlite.find_cell("alpha", row=row)[0]
-            for attribute in ("t_name", "c_name", "value", "type"):
-                assert getattr(pdb_match, attribute) == getattr(sqlite_match, attribute)
-            assert pdb_match.row_num == 1
-            assert sqlite_match.row_num == 1
 
-        assert isinstance(sqlite.get_table("sample"), pd.DataFrame)
-        assert isinstance(backend.get_table("sample"), pd.DataFrame)
-        assert isinstance(sqlite.process_artifacts(), OrderedDict)
-        assert isinstance(backend.process_artifacts(), OrderedDict)
+    sqlite = Sqlite(str(tmp_path / "contract.db"))
+
+    try:
+        sqlite.ingest_artifacts(
+            OrderedDict([("sample", table)])
+        )
+
+        pdb_matches = backend.find_cell("alpha")
+        sqlite_matches = sqlite.find_cell("alpha")
+
+        assert len(pdb_matches) == 1
+        assert len(sqlite_matches) == 1
+
+        pdb_match = pdb_matches[0]
+        sqlite_match = sqlite_matches[0]
+
+        for attribute in ("t_name", "c_name", "value", "type"):
+            assert (
+                getattr(pdb_match, attribute)
+                == getattr(sqlite_match, attribute)
+            )
+
+        assert pdb_match.row_num == 1
+        assert sqlite_match.row_num == 1
+
+        assert pdb_match.type == "row"
+
+        assert isinstance(
+            sqlite.get_table("sample"),
+            pd.DataFrame,
+        )
+
+        assert isinstance(
+            backend.get_table("sample"),
+            pd.DataFrame,
+        )
+
+        assert isinstance(
+            sqlite.process_artifacts(),
+            OrderedDict,
+        )
+
+        assert isinstance(
+            backend.process_artifacts(),
+            OrderedDict,
+        )
+
         assert sqlite.num_tables() is None
         assert backend.num_tables() is None
+
     finally:
         sqlite.close()
 
@@ -687,22 +936,44 @@ def test_build_file_resources(backend):
 
 
 def test_close_resets_ordered_cache(backend):
-    backend.query_artifacts({"keywords": "hemoglobin", "limit": 2})
+    backend.query_artifacts({
+        "keywords": "hemoglobin",
+        "limit": 2,
+    })
 
     assert backend._cache
 
     backend.close()
 
-    assert backend._loaded is False
+    assert not hasattr(backend, "_loaded")
+    assert isinstance(backend._cache, OrderedDict)
     assert backend._cache == OrderedDict()
+    assert backend.list(collection=True) == []
 
 
-def test_context_manager_closes_backend():
+def test_context_manager_closes_backend(monkeypatch):
     with RCSBPDB() as instance:
-        instance.query_artifacts({"keywords": "hemoglobin", "limit": 2})
+        close = Mock(wraps=instance.session.close)
+
+        monkeypatch.setattr(
+            instance.session,
+            "close",
+            close,
+        )
+
+        instance.query_artifacts({
+            "keywords": "hemoglobin",
+            "limit": 2,
+        })
+
         assert instance.list(collection=True)
 
-    assert instance._loaded is False
+    close.assert_called_once_with()
+
+    assert not hasattr(instance, "_loaded")
+    assert isinstance(instance._cache, OrderedDict)
+    assert instance._cache == OrderedDict()
+    assert instance.list(collection=True) == []
 
 
 def test_read_only_and_unsupported_operations(backend):

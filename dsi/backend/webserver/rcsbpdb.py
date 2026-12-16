@@ -142,8 +142,8 @@ class RCSBPDB(Webserver):
         "identifiers",
         "limit",
         "start",
-        "return_type",
     }
+
 
     def __init__(self, **kwargs) -> None:
         """Open and validate an RCSB connection with an empty cache."""
@@ -154,19 +154,18 @@ class RCSBPDB(Webserver):
         # Each cached table maps column names to lists of values.
         self._cache: OrderedDict[str, OrderedDict[str, list[Any]]] = OrderedDict()
 
-        self._loaded = False
-
         if not self.validate_connection():
+            self.session.close()
             raise ConnectionError(
-                self.validate_error_msg or "Validating RCSBPDB connection failed."
+                self.validate_error_msg
+                or "Validating RCSBPDB connection failed."
             )
-
-        self._loaded = True
 
 
     # ------------------------------------------------------------------
     # HTTP/session helpers
     # ------------------------------------------------------------------
+
     def _create_session(self, retries: int) -> requests.Session:
         session = requests.Session()
         session.headers.update(
@@ -190,6 +189,7 @@ class RCSBPDB(Webserver):
         session.mount("https://", adapter)
         session.mount("http://", adapter)
         return session
+
 
     def validate_connection(self) -> bool:
         """
@@ -215,6 +215,7 @@ class RCSBPDB(Webserver):
             self.validate_error_msg = f"Unable to connect to RCSB Data API: {e}"
             return False
 
+
     def _request(self, endpoint: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """
         Generic GET helper.
@@ -231,6 +232,7 @@ class RCSBPDB(Webserver):
             return response.json()
         except ValueError as exc:
             raise ValueError(f"RCSB response was not valid JSON: {endpoint}") from exc
+
 
     def _post_json(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
         """
@@ -252,6 +254,7 @@ class RCSBPDB(Webserver):
     # ------------------------------------------------------------------
     # Identifier helpers
     # ------------------------------------------------------------------
+
     @classmethod
     def normalize_doi(cls, value: Any) -> str | None:
         if value is None:
@@ -267,6 +270,7 @@ class RCSBPDB(Webserver):
         match = cls.DOI_REGEX.search(s)
         return match.group(1).lower().rstrip(" .;,)") if match else None
 
+
     @classmethod
     def normalize_pdb_id(cls, value: Any) -> str | None:
         if value is None:
@@ -277,6 +281,7 @@ class RCSBPDB(Webserver):
             return s.upper()
 
         return None
+
 
     @classmethod
     def classify_identifier(cls, identifier: Any) -> str:
@@ -290,6 +295,7 @@ class RCSBPDB(Webserver):
 
         return "other"
 
+
     @classmethod
     def extract_pdb_id_from_doi(cls, doi: str) -> str | None:
         match = cls.RCSBPDB_DOI_REGEX.search(doi)
@@ -298,6 +304,7 @@ class RCSBPDB(Webserver):
     # ------------------------------------------------------------------
     # Query-driven Search API support
     # ------------------------------------------------------------------
+
     def _extract_identifiers_from_params(self, params: dict[str, Any]) -> builtins.list[str]:
         """
         Extract DOI/PDB identifiers from params and normalize aliases.
@@ -335,17 +342,20 @@ class RCSBPDB(Webserver):
 
         return list(dict.fromkeys(identifiers))
     
+
     @staticmethod
     def _cache_token(value: Any) -> str:
         """Create a readable token that is safe to use in a cache-table name."""
         token = re.sub(r"[^a-z0-9]+", "_", str(value).lower()).strip("_")
         return token[:60] or "query"
 
+
     def _discovery_table_name(self, params: dict[str, Any]) -> str:
         for key in ("keywords", "authors", "experimental_method"):
             if params.get(key):
                 return f"pdb_datasets_{self._cache_token(params[key])}"
         return "pdb_datasets_query"
+
 
     def _resource_table_name(self, results: list[RCSBPDBResolution]) -> str:
         pdb_ids = [
@@ -354,6 +364,7 @@ class RCSBPDB(Webserver):
             if result.record_id
         ]
         return f"pdb_resources_{'_'.join(pdb_ids)}" if pdb_ids else "pdb_resources_query"
+
 
     def _query_discovery(
         self,
@@ -385,6 +396,7 @@ class RCSBPDB(Webserver):
             return table_name, extracted["datasets"], self.DATASET_SCHEMA
 
         return f"{table_name}_errors", extracted["errors"], self.ERROR_SCHEMA
+
 
     def _query_selected_entries(
         self,
@@ -460,15 +472,13 @@ class RCSBPDB(Webserver):
 
         return f"{table_name}_errors", extracted["errors"], self.ERROR_SCHEMA
 
+
     def _search_rcsb(self, params: dict[str, Any]) -> builtins.list[str]:
-        """
-        Search RCSB and return PDB IDs.
-        """
+        """Search RCSB and return PDB entry IDs."""
         self._validate_params(params)
 
         limit = int(params.get("limit", 10))
         start = int(params.get("start", 0))
-        return_type = params.get("return_type", "entry")
 
         query_node = self._build_search_query(params)
         if query_node is None:
@@ -476,7 +486,7 @@ class RCSBPDB(Webserver):
 
         payload = {
             "query": query_node,
-            "return_type": return_type,
+            "return_type": "entry",
             "request_options": {
                 "paginate": {
                     "start": start,
@@ -495,9 +505,12 @@ class RCSBPDB(Webserver):
             if not identifier:
                 continue
 
-            identifiers.append(str(identifier).split("_")[0].split("-")[0].upper())
+            identifiers.append(
+                str(identifier).split("_")[0].split("-")[0].upper()
+            )
 
         return list(dict.fromkeys(identifiers))
+
 
     def _validate_params(self, params: dict[str, Any]) -> None:
         unsupported = set(params.keys()) - self.SUPPORTED_PARAMS
@@ -506,6 +519,7 @@ class RCSBPDB(Webserver):
                 f"Unsupported rcsbpdb search params: {sorted(unsupported)}. "
                 f"Supported params: {sorted(self.SUPPORTED_PARAMS)}"
             )
+
 
     def _build_search_query(self, params: dict[str, Any]) -> dict[str, Any] | None:
         nodes: list[dict[str, Any]] = []
@@ -563,6 +577,7 @@ class RCSBPDB(Webserver):
     # ------------------------------------------------------------------
     # Repository lookup and metadata retrieval
     # ------------------------------------------------------------------
+
     def lookup_identifier(
         self,
         identifier: str,
@@ -602,6 +617,7 @@ class RCSBPDB(Webserver):
             query_source=query_source,
             notes=["Identifier did not match an RCSBPDB DOI or 4-character PDB ID."],
         )
+
 
     def _build_file_resources(self, pdb_id: str, meta: dict[str, Any]) -> builtins.list[FileResource]:
         pdb_id_upper = pdb_id.upper()
@@ -742,6 +758,7 @@ class RCSBPDB(Webserver):
 
         return resources
 
+
     def lookup_rcsbpdb(
         self,
         pdb_id: str | None,
@@ -808,12 +825,9 @@ class RCSBPDB(Webserver):
             result.notes.append(f"RCSBPDB parsing error: {exc!s}")
             return result
 
-
     # ------------------------------------------------------------------
     # Loading and normalization
     # ------------------------------------------------------------------
-
-
 
     def _extract_tables(self, results: builtins.list[RCSBPDBResolution]) -> dict[str, builtins.list[dict[str, Any]]]:
         datasets: list[dict[str, Any]] = []
@@ -878,6 +892,7 @@ class RCSBPDB(Webserver):
             "errors": errors,
         }
 
+
     def _rows_to_table(self, rows: builtins.list[dict[str, Any]], schema: builtins.list[str]):
         table = OrderedDict()
 
@@ -885,6 +900,7 @@ class RCSBPDB(Webserver):
             table[column] = [row.get(column) for row in rows]
 
         return table
+
 
     def _resolve_table_name(self, table_name: str | None) -> str | None:
         if table_name is None:
@@ -900,6 +916,7 @@ class RCSBPDB(Webserver):
         }
         return aliases.get(str(table_name).lower(), str(table_name))
 
+
     @staticmethod
     def _json_or_none(value):
         if value is None:
@@ -909,6 +926,7 @@ class RCSBPDB(Webserver):
             return json.dumps(value, sort_keys=True)
         except TypeError:
             return str(value)
+
 
     @staticmethod
     def _extract_experimental_method(raw_metadata: dict[str, Any]) -> str | None:
@@ -921,15 +939,18 @@ class RCSBPDB(Webserver):
 
         return " | ".join(extracted) if extracted else None
 
+
     @staticmethod
     def _extract_release_date(raw_metadata: dict[str, Any]) -> str | None:
         accession_info = raw_metadata.get("rcsb_accession_info", {})
         return accession_info.get("initial_release_date") if isinstance(accession_info, dict) else None
 
+
     @staticmethod
     def _extract_revision_date(raw_metadata: dict[str, Any]) -> str | None:
         accession_info = raw_metadata.get("rcsb_accession_info", {})
         return accession_info.get("revision_date") if isinstance(accession_info, dict) else None
+
 
     @staticmethod
     def _extract_doi(raw_metadata: dict[str, Any]) -> str | None:
@@ -950,6 +971,7 @@ class RCSBPDB(Webserver):
                         return doi
 
         return None
+
 
     @staticmethod
     def _extract_description(raw_metadata: dict[str, Any]) -> str | None:
@@ -985,6 +1007,7 @@ class RCSBPDB(Webserver):
         if dict_return:
             return table
         return pd.DataFrame(table)
+
 
     def _parse_relation(self, relation):
         """
@@ -1053,6 +1076,7 @@ class RCSBPDB(Webserver):
         except ValueError:
             return value_str
 
+
     def get_schema(self) -> str:
         """Describe RCSBPDB query inputs, results, and cache behavior."""
         return dedent("""
@@ -1076,9 +1100,13 @@ class RCSBPDB(Webserver):
                     {"keywords": "hemoglobin", "limit": 5}
                 )
 
-            A dictionary query makes one or more requests to RCSB PDB. Depending
-            on the input, it discovers entries or retrieves resources for selected
-            entries.
+            A dictionary query makes one or more requests to RCSB PDB.
+            The query tier is automatically determined by the input parameters.
+
+            Search filters select Tier 1 for dataset discovery.
+            PDB IDs and DOIs select Tier 2 for resource discovery.
+
+            No additional tier-selection parameter is required.
 
             Each dictionary query returns one pandas DataFrame and stores the
             corresponding column-oriented OrderedDict table in the backend's
@@ -1131,12 +1159,11 @@ class RCSBPDB(Webserver):
                 start
                     Starting result offset. Default: 0.
 
-            Search API option:
+            Search behavior:
 
-                return_type
-                    Identifier type requested from the RCSB Search API.
-                    The default is "entry". The discovery workflow is designed
-                    for entry identifiers, so users should normally use the default.
+                The backend requests entry identifiers from the RCSB Search API
+                automatically. No additional query-tier or identifier-type
+                parameter is required.
 
             Examples:
 
@@ -1217,8 +1244,12 @@ class RCSBPDB(Webserver):
 
                 backend.query_artifacts("format ~~ pdb")
 
-            A plain string searches cached cell values. A relational string filters
-            a named column. String queries return lists of DSI ValueObjects.
+            A plain string searches cached cell values and returns complete
+            matching rows. Each matching row is returned once.
+
+            A relational string filters a named column and returns matching rows.
+
+            Both query types return lists of DSI ValueObjects.
 
             The relational operators are:
 
@@ -1249,6 +1280,7 @@ class RCSBPDB(Webserver):
                     Close the HTTP session and clear the cache.
             """).strip()
 
+
     def num_tables(self):
         table_count = len(self._cache)
 
@@ -1257,6 +1289,7 @@ class RCSBPDB(Webserver):
         else:
             print(f"Database now has {table_count} table")
     
+
     def _check_resource_url(self, url: str) -> dict[str, Any]:
         """
         Check whether one resource URL is reachable.
@@ -1318,6 +1351,7 @@ class RCSBPDB(Webserver):
 
         return result
 
+
     def validate_urls(
         self,
         table_name: str | pd.DataFrame,
@@ -1377,29 +1411,32 @@ class RCSBPDB(Webserver):
     # ------------------------------------------------------------------
     # Webserver abstract interface methods
     # ------------------------------------------------------------------
+
     def ingest_artifacts(self, artifacts, **kwargs) -> None:
         raise NotImplementedError("rcsbpdb backend is read-only.")
+
 
     def query_artifacts(self, query, **kwargs):
         """Retrieve one remote table or explore data already stored in cache.
 
         A dictionary performs a tiered RCSB API retrieval and returns exactly
         one DataFrame. A string performs a local cache search and returns a
-        list of ValueObjects through find_cell() or find_relation().
+        list of ValueObjects containing matching rows.
         """
         if not (
             isinstance(query, dict)
             or (isinstance(query, str) and query.strip())
         ):
             raise ValueError(
-                "Input query must be a dictionary of parameters or a nonempty string."
+                "Input query must be a dictionary of parameters "
+                "or a nonempty string."
             )
 
         if isinstance(query, str):
             if not any(
                 operator in query for operator in self.operators
             ) and not re.search(r"\([^)]*\)", query):
-                matches = self.find_cell(query, row=True)
+                matches = self.find_cell(query)
             else:
                 column_name, relation = self.check_relational_query(query)
                 matches = self.find_relation(column_name, relation)
@@ -1418,29 +1455,25 @@ class RCSBPDB(Webserver):
         else:
             table_name, rows, schema = self._query_discovery(params)
 
-        # Store this one query result as a column-oriented ordered table.
+        # Store this query result as a column-oriented ordered table.
         table = self._rows_to_table(rows or [], schema)
         self._cache[table_name] = table
-        self._loaded = True
 
         # Return the user-facing result as one DataFrame.
         dataframe = pd.DataFrame(table)
         dataframe.attrs["table_name"] = table_name
-        return dataframe
 
+        return dataframe
 
 
     def process_artifacts(self):
         """Return cached tables for DSI writers and processing."""
         return self._cache
 
+
     # DEPRECATING SOON
     def find(self, query_object, **kwargs):
-        """
-        Searches for all instances of query_object across all loaded tables.
-
-        Searches at the table, column, and cell levels.
-        """
+        """Search table names, column names, and matching rows."""
         query_str = str(query_object).lower()
 
         return (
@@ -1448,6 +1481,7 @@ class RCSBPDB(Webserver):
             + self.find_column(query_str)
             + self.find_cell(query_object)
         )
+
 
     # DEPRECATING SOON
     def find_table(self, query_object, **kwargs):
@@ -1467,6 +1501,7 @@ class RCSBPDB(Webserver):
                 matches.append(val)
 
         return matches
+
 
     # DEPRECATING SOON
     def find_column(self, query_object, **kwargs):
@@ -1488,34 +1523,22 @@ class RCSBPDB(Webserver):
 
         return matches
 
-    def find_cell(self, query_object, row=False, **kwargs):
-        """
-        Search cached tables for matching cell values.
 
-        Parameters
-        ----------
-        query_object : Any
-            Value to search for in the cached tables.
+    def find_cell(self, query_object, **kwargs):
+        """Search cached cell values and return complete matching rows.
 
-        row : bool, optional
-            If False, return matching individual cells.
-            If True, return the complete row containing each match.
-
-        Returns
-        -------
-        list
-            A list of DSI ValueObjects. An empty list is returned if there
-            are no matches.
-
-        Notes
-        -----
-        String matching is case-insensitive and supports partial matches.
-        Row numbers are one-indexed within each cached table.
+        Returns a list of DSI ValueObjects with one-indexed row numbers.
+        Each matching row is returned once.
         """
         matches = []
 
         is_string_query = isinstance(query_object, str)
         query_lower = query_object.lower() if is_string_query else None
+
+        if pd.api.types.is_scalar(query_object):
+            query_is_missing = bool(pd.isna(query_object))
+        else:
+            query_is_missing = False
 
         for table_name, table_data in self._cache.items():
             if not table_data:
@@ -1529,23 +1552,14 @@ class RCSBPDB(Webserver):
             columns = list(dataframe.columns)
 
             for row_index, row_data in dataframe.iterrows():
-                row_matched = False
-
                 for column in columns:
                     cell = row_data[column]
                     match = False
 
-                    # Handle missing scalar values without applying pd.isna()
-                    # as a Boolean to a list or dictionary.
                     if pd.api.types.is_scalar(cell):
                         cell_is_missing = bool(pd.isna(cell))
                     else:
                         cell_is_missing = False
-
-                    if pd.api.types.is_scalar(query_object):
-                        query_is_missing = bool(pd.isna(query_object))
-                    else:
-                        query_is_missing = False
 
                     if cell_is_missing or query_is_missing:
                         match = cell_is_missing and query_is_missing
@@ -1553,7 +1567,9 @@ class RCSBPDB(Webserver):
                     elif is_string_query and isinstance(cell, str):
                         match = query_lower in cell.lower()
 
-                    elif is_string_query and isinstance(cell, (dict, list, tuple)):
+                    elif is_string_query and isinstance(
+                        cell, (dict, list, tuple)
+                    ):
                         match = query_lower in str(cell).lower()
 
                     elif pd.api.types.is_scalar(cell) and pd.api.types.is_scalar(
@@ -1564,28 +1580,18 @@ class RCSBPDB(Webserver):
                     if not match:
                         continue
 
-                    if row:
-                        row_matched = True
-                        break
-
-                    value_object = self.ValueObject()
-                    value_object.t_name = table_name
-                    value_object.c_name = [column]
-                    value_object.row_num = int(row_index) + 1
-                    value_object.value = cell
-                    value_object.type = "cell"
-                    matches.append(value_object)
-
-                if row and row_matched:
                     value_object = self.ValueObject()
                     value_object.t_name = table_name
                     value_object.c_name = columns
                     value_object.row_num = int(row_index) + 1
                     value_object.value = row_data.tolist()
                     value_object.type = "row"
+
                     matches.append(value_object)
+                    break
 
         return matches
+
 
     def find_relation(self, column_name, relation, **kwargs):
         """Filter cached tables and return matching rows as DSI ValueObjects.
@@ -1699,6 +1705,7 @@ class RCSBPDB(Webserver):
 
         return matches
 
+
     def list(self, collection=False, **kwargs):
         table_names = list(self._cache.keys())
 
@@ -1711,6 +1718,7 @@ class RCSBPDB(Webserver):
             print(f"  - num of columns: {df.shape[1]}")
             print(f"  - num of rows: {df.shape[0]}")
         print()
+
 
     def display(self, table_name, num_rows=25, display_cols=None, **kwargs):
         """
@@ -1858,17 +1866,18 @@ class RCSBPDB(Webserver):
 
         return [table_names] + summary_tables
 
+
     def close(self):
         """Release HTTP resources and clear the ordered in-memory cache."""
         if hasattr(self, "session"):
             self.session.close()
 
         self._cache = OrderedDict()
-        self._loaded = False
 
 
     def __enter__(self):
         return self
+
 
     def __exit__(self, exc_type, exc_value, traceback):
         self.close()
