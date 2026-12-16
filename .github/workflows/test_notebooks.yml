@@ -8,32 +8,16 @@ on:
     branches:
     - main
 
-
 jobs:
   linux:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ['3.11']
-
     steps:
     - uses: actions/checkout@v5
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v6
+    - uses: actions/setup-python@v6
       with:
-        python-version: ${{ matrix.python-version }}
-    - name: Install Graphviz
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y graphviz
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install . -r requirements.extras.txt
-    - name: Test Jupyter
+        python-version: '3.11'
+    - run: sudo apt-get update && sudo apt-get install -y graphviz
+    - run: pip install . -r requirements.extras.txt pytest nbmake jupyter
+    - name: Test Jupyter Notebook
       working-directory: ./examples
-      run: |
-        pip install pytest
-        pip install nbmake
-        pip install jupyter
-        pytest --nbmake "dsi_tutorial.ipynb"
+      run: pytest --nbmake "dsi_tutorial.ipynb"
