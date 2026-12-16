@@ -346,7 +346,7 @@ class Sqlite(Filesystem):
         if isinstance(check_sql_result, bool) and not check_sql_result:
             # if no operators, fall back to find_cell
             if not any(op in query for op in self.operators) and not re.search(r"\([^)]*\)", query):
-                return self.find_cell(query, row=True)
+                return self.find_cell(query)
 
             # if operator, then do find_relation
             column_name, relation = self.check_relational_query(query)
@@ -644,34 +644,21 @@ class Sqlite(Filesystem):
 
 
     # RENAMING SOON TO QUERY_VALUE
-    def find_cell(self, query_object, row = False):
+    def find_cell(self, query_object):
         """
         Finds all cells in the database that match or partially match the given `query_object`.
 
         `query_object` : int, float, or str
             The value to search for at the cell level, across all tables in the backend.
 
-        `row`: bool, optional, default=False
-            If True, certain fields in ValueObject will contain entire row's metadata/data
-            If False, certain fields in ValueObject will only contain the matching cell's metadata/data.
-
         Return : List of ValueObjects if there is a match.
 
         ValueObject Structure:
             - t_name:   table name (str)
-            - c_name:   list of column names. 
-
-                - If row=True: list of all column names in the table
-                - If row=False: list with one element - the matched column name
-            - value:
-
-                - If row=True: full row of values
-                - If row=False: value of the matched cell
+            - c_name:   list of all column names in the table
+            - value: full row of values
             - row_num:  row index of the match
-            - type:
-
-                - If row=True: 'row'
-                - If row=False: 'cell'
+            - type: 'row'
         """
         tableList = self.cur.execute("SELECT name FROM sqlite_master WHERE type ='table';").fetchall()
         tableList = [table[0] for table in tableList if table[0] != "sqlite_sequence"]
@@ -685,7 +672,7 @@ class Sqlite(Filesystem):
             for col in colList:
                 col_name = col[1]
                 sql_col = self.sqlite_compatible_name(col_name)
-                middle = f'"{all_cols}", *' if row else f"'{col_name}', {sql_col}"
+                middle = f'"{all_cols}", *'
                 query = (f"SELECT '{table}', (SELECT COUNT(*) FROM {sql_table} AS t2 WHERE t2.rowid <= t1.rowid) AS row_num, "
                          f"{middle} FROM {sql_table} AS t1 WHERE ")
                 # query = f"SELECT '{table}', rowid, {middle} FROM {table} WHERE "
@@ -703,14 +690,9 @@ class Sqlite(Filesystem):
                 val = self.ValueObject()
                 val.t_name = value_row[0]
                 val.row_num = value_row[1]
-                val.c_name = [value_row[2]]
-                val.value = value_row[3]
+                val.c_name = [c[1] for c in self.cur.execute(f"PRAGMA table_info({self.sqlite_compatible_name(val.t_name)});").fetchall()]
+                val.value = list(value_row[3:])
                 val.type = "cell"
-                if row:
-                    val.c_name = [c[1] for c in self.cur.execute(
-                        f"PRAGMA table_info({self.sqlite_compatible_name(val.t_name)});").fetchall()]
-                    val.value = list(value_row[3:])
-                    val.type = "row"
                 value_obj_list.append(val)
 
             return value_obj_list
@@ -759,7 +741,7 @@ class Sqlite(Filesystem):
             if (user_column[0] == "'" and user_column[-1] == "'") or (user_column[0] == '"' and user_column[-1] == '"'):
                 print(f"WARNING: {user_column} is not a column in this database. Ensure the column is written first.")
             print(f"WARNING: '{user_column}' is not a column in this database. Ensure the column is written first.")
-            return
+            return []
         old_relation = relation
         old_col_name = column_name
         if relation[0] == '(' and relation[-1] == ')':

@@ -380,7 +380,7 @@ class DuckDB(Filesystem):
         if isinstance(check_sql_result, bool) and not check_sql_result:
             # if no operators, fall back to find_cell
             if not any(op in query for op in self.operators) and not re.search(r"\([^)]*\)", query):
-                return self.find_cell(query, row=True)
+                return self.find_cell(query)
 
             # if operator, then do find_relation
             column_name, relation = self.check_relational_query(query)
@@ -691,34 +691,21 @@ class DuckDB(Filesystem):
 
 
     # RENAMING SOON TO QUERY_VALUE
-    def find_cell(self, query_object, row = False):
+    def find_cell(self, query_object):
         """
         Finds all cells in the database that match or partially match the given `query_object`.
 
         `query_object` : int, float, or str
             The value to search for at the cell level, across all tables in the backend.
 
-        `row`: bool, optional, default=False
-            If True, certain fields in ValueObject will contain entire row's metadata/data
-            If False, certain fields in ValueObject will only contain the matching cell's metadata/data.
-
         Return : List of ValueObjects if there is a match.
 
         ValueObject Structure:
             - t_name:   table name (str)
-            - c_name:   list of column names. 
-
-                - If row=True: list of all column names in the table
-                - If row=False: list with one element - the matched column name
-            - value:
-
-                - If row=True: full row of values
-                - If row=False: value of the matched cell
+            - c_name:   list of all column names in the table
+            - value: full row of values
             - row_num:  row index of the match
-            - type:
-
-                - If row=True: 'row'
-                - If row=False: 'cell'
+            - type: 'row'
         """
         tableList = self.cur.execute("""
                                      SELECT table_name FROM information_schema.tables
@@ -731,18 +718,11 @@ class DuckDB(Filesystem):
             colList = self.cur.execute(f"PRAGMA table_info({sql_table});").fetchall()
             plain_cols = [col[1] for col in colList]
             sql_cols = [self.duckdb_compatible_name(c) for c in plain_cols]
-            if row:
-                table_row_query = f"""SELECT '{table}', ROW_NUMBER() OVER () AS row_number, '{', '.join(plain_cols)}', *
-                                      FROM {sql_table} WHERE """
-                table_row_query += " OR ".join(f"CAST({c} AS TEXT) ILIKE ?" for c in sql_cols) + ";"
-            else:
-                casted_cols = ", ".join(f"CAST({c} AS TEXT) AS {c}" for c in sql_cols)
-                table_row_query = f"""SELECT '{table}', original_row_num, column_name, column_value
-                FROM ( SELECT * FROM (SELECT ROW_NUMBER() OVER () AS original_row_num, {casted_cols} FROM {sql_table} )
-                UNPIVOT (column_value FOR column_name IN ({', '.join(sql_cols)}))) AS unpvt
-                WHERE column_value ILIKE ?;"""
+            table_row_query = f"""SELECT '{table}', ROW_NUMBER() OVER () AS row_number, '{', '.join(plain_cols)}', *
+                                    FROM {sql_table} WHERE """
+            table_row_query += " OR ".join(f"CAST({c} AS TEXT) ILIKE ?" for c in sql_cols) + ";"
 
-            params = (f"%{query_object}%",) * (len(sql_cols) if row else 1)
+            params = (f"%{query_object}%",) * len(sql_cols)
             table_row_return = self.cur.execute(table_row_query, params).fetchall()
             query_list += table_row_return
 
@@ -752,20 +732,9 @@ class DuckDB(Filesystem):
                 val = self.ValueObject()
                 val.t_name = value_row[0]
                 val.row_num = value_row[1]
-                if row:
-                    val.c_name = value_row[2].split(', ')
-                    val.value = list(value_row[3:])
-                    val.type = "row"
-                else:
-                    val.c_name = [value_row[2]]
-                    try:
-                        val.value = int(value_row[3])
-                    except ValueError:
-                        try:
-                            val.value = float(value_row[3])
-                        except ValueError:
-                            val.value = value_row[3]
-                    val.type = "cell"
+                val.c_name = value_row[2].split(', ')
+                val.value = list(value_row[3:])
+                val.type = "cell"
                 value_obj_list.append(val)
             return value_obj_list
 
@@ -815,7 +784,7 @@ class DuckDB(Filesystem):
             if (user_column[0] == "'" and user_column[-1] == "'") or (user_column[0] == '"' and user_column[-1] == '"'):
                 print(f"WARNING: {user_column} is not a column in this database. Ensure the column is written first.")
             print(f"WARNING: '{user_column}' is not a column in this database. Ensure the column is written first.")
-            return
+            return []
         old_relation = relation
         old_col_name = column_name
         if relation[0] == '(' and relation[-1] == ')':
