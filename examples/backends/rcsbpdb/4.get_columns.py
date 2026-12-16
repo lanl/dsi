@@ -1,125 +1,268 @@
+"""
+Example 4: Retrieve and export RCSBPDB resource metadata.
+
+This example demonstrates:
+
+- Reading PDB IDs and DOIs from CSV.
+- Tier 2 queries using multiple identifiers.
+- Local string and relational queries.
+- Displaying selected resource columns.
+- Counting resources by PDB entry.
+- Exporting resource metadata to CSV.
+- Exporting cached tables to SQLite.
+
+The CSV and SQLite exports are performed directly
+using pandas and Python's sqlite3 module.
+"""
+
+import json
+import sqlite3
 from pathlib import Path
 
 import pandas as pd
 
-from dsi.dsi import DSI
+from dsi.backend.webserver.rcsbpdb import RCSBPDB
 
 
-def create_sample_csv(input_file: Path) -> None:
-    sample_inputs = pd.DataFrame(
-        {
-            "identifier": [
-                "1CBS",
-                "10.2210/pdb4hhb/pdb",
-            ]
-        }
+def section(title):
+    print("\n" + "=" * 80)
+    print(title)
+    print("=" * 80)
+
+
+def create_sample_csv(input_file):
+    sample_inputs = pd.DataFrame({
+        "identifier": [
+            "1CBS",
+            "10.2210/pdb4hhb/pdb",
+        ]
+    })
+
+    sample_inputs.to_csv(
+        input_file,
+        index=False,
     )
-    sample_inputs.to_csv(input_file, index=False)
+
+
+def show_matches(matches, limit=5):
+    print("Matching rows:", len(matches))
+
+    for match in matches[:limit]:
+        row = dict(zip(match.c_name, match.value))
+
+        print({
+            "table": match.t_name,
+            "row_num": match.row_num,
+            "dataset_id": row.get("dataset_id"),
+            "name": row.get("name"),
+            "format": row.get("format"),
+            "download_url": row.get("download_url"),
+        })
+
+
+def sqlite_value(value):
+    if isinstance(value, (dict, list, tuple)):
+        return json.dumps(value, default=str)
+
+    return value
 
 
 def main():
     base_dir = Path(__file__).resolve().parent
+
     input_file = base_dir / "pdb_inputs.csv"
     output_csv = base_dir / "resources.csv"
     output_db = base_dir / "data.db"
 
     if not input_file.exists():
         create_sample_csv(input_file)
-        print(f"\nCreated sample CSV input file: {input_file}")
+        print("Created sample CSV:", input_file)
 
-    inputs_df = pd.read_csv(input_file)
+    inputs = pd.read_csv(
+        input_file,
+        dtype={"identifier": str},
+    )
 
-    if "identifier" not in inputs_df.columns:
-        raise RuntimeError("Input CSV file must contain an 'identifier' column.")
+    if "identifier" not in inputs.columns:
+        raise ValueError(
+            "Input CSV must contain an 'identifier' column."
+        )
 
-    identifiers = inputs_df["identifier"].dropna().astype(str).tolist()
+    identifiers = (
+        inputs["identifier"]
+        .dropna()
+        .str.strip()
+        .tolist()
+    )
 
-    print("\nLoaded PDB IDs / DOIs from CSV:")
+    identifiers = [
+        identifier
+        for identifier in identifiers
+        if identifier
+    ]
+
+    if not identifiers:
+        print("No identifiers found in input CSV.")
+        return
+
+    section("Loaded identifiers")
+
     for identifier in identifiers:
-        print(f" - {identifier}")
+        print("-", identifier)
 
-    dsi = DSI(
-        backend_name="RCSBPDB",
-        silence_messages=True,
-    )
+    pdb = RCSBPDB()
 
-    resources_df = dsi.query(
-        {"identifiers": identifiers},
-        collection=True,
-    )
-    resources_table = resources_df.attrs["table_name"]
+    try:
+        section("Tier 2: Retrieve resources")
 
-    print(f"\nCached resource table: {resources_table}")
+        resources = pdb.query_artifacts({
+            "identifiers": identifiers,
+        })
 
-    print("\nFind cached rows for PDB entry 4HHB:")
-    dsi.query("4HHB")
+        resources_table = resources.attrs["table_name"]
 
-    print("\nSearch cached resource rows by file format:")
-    dsi.query("format ~~ PDB")
+        print("Cached resource table:", resources_table)
 
-    print("\nDisplay selected resource columns:")
-    dsi.display(
-        resources_table,
-        display_cols=[
+        if "status" in resources.columns:
+            print("Query returned an error table:")
+            print(resources)
+            return
+
+        if resources.empty:
+            print("No validated resources found.")
+            return
+
+        section("Find cached rows containing 4HHB")
+
+        show_matches(
+            pdb.query_artifacts("4HHB")
+        )
+
+        section("Find resources matching PDB format")
+
+        show_matches(
+            pdb.query_artifacts("format ~~ pdb")
+        )
+
+        section("Find resources associated with 1CBS")
+
+        show_matches(
+            pdb.query_artifacts("dataset_id = 1CBS")
+        )
+
+        section("Display selected resource columns")
+
+        resource_columns = [
+            "resource_id",
             "dataset_id",
             "name",
             "format",
+            "resource_type",
             "download_url",
-        ],
-    )
+        ]
 
-    print("\nAssociated resource metadata and paths:")
-    resource_columns = [
-        "resource_id",
-        "dataset_id",
-        "name",
-        "format",
-        "resource_type",
-        "download_url",
-    ]
-    existing_resource_columns = [
-        column
-        for column in resource_columns
-        if column in resources_df.columns
-    ]
+        print(
+            pdb.display(
+                resources_table,
+                num_rows=10,
+                display_cols=resource_columns,
+            ).to_string(index=False)
+        )
 
-    with pd.option_context(
-        "display.max_columns",
-        None,
-        "display.width",
-        None,
-        "display.max_colwidth",
-        None,
-    ):
-        print(resources_df[existing_resource_columns])
+        section("Resource counts by dataset")
 
-    print("\nResource counts by dataset:")
-    if not resources_df.empty and "dataset_id" in resources_df.columns:
-        print(resources_df.groupby("dataset_id").size())
-    else:
-        print("No resources found.")
+        print(
+            resources.groupby("dataset_id").size()
+        )
 
-    if output_csv.exists():
-        output_csv.unlink()
+        section("Export resource metadata to CSV")
 
-    print("\nExport resource table to CSV:")
-    dsi.write(str(output_csv), "CSV", table_name=resources_table)
-    print(f"Stored resource data in: {output_csv}")
+        resources.to_csv(
+            output_csv,
+            index=False,
+        )
 
-    exported_df = pd.read_csv(output_csv)
+        print("Stored resource metadata in:", output_csv)
 
-    print("\nRead exported CSV with pandas:")
-    with pd.option_context("display.max_columns", None, "display.width", None):
-        print(exported_df.head())
+        section("Read exported CSV")
 
-    if output_db.exists():
-        output_db.unlink()
+        exported = pd.read_csv(output_csv)
 
-    print("\nStore cached results in SQLite:")
-    dsi.process("sqlite", str(output_db))
-    print(f"Stored results in: {output_db}")
+        print(
+            exported[resource_columns]
+            .head()
+            .to_string(index=False)
+        )
 
-    dsi.close()
+        print("Exported rows:", len(exported))
+        print("Exported columns:", len(exported.columns))
+
+        section("Retrieve cached tables for processing")
+
+        cached_tables = pdb.process_artifacts()
+
+        print("Cached tables:", list(cached_tables.keys()))
+
+        section("Export cached tables to SQLite")
+
+        connection = sqlite3.connect(output_db)
+
+        try:
+            for table_name, table_data in cached_tables.items():
+                dataframe = pd.DataFrame(table_data)
+
+                for column in dataframe.columns:
+                    dataframe[column] = (
+                        dataframe[column].map(sqlite_value)
+                    )
+
+                dataframe.to_sql(
+                    table_name,
+                    connection,
+                    if_exists="replace",
+                    index=False,
+                )
+
+                print("Stored table:", table_name)
+
+            section("Verify SQLite tables")
+
+            sqlite_tables = pd.read_sql_query(
+                "SELECT name FROM sqlite_master "
+                "WHERE type = 'table'",
+                connection,
+            )
+
+            print(sqlite_tables)
+
+            safe_table_name = resources_table.replace(
+                '"', '""'
+            )
+
+            sqlite_count = pd.read_sql_query(
+                f'SELECT COUNT(*) AS row_count '
+                f'FROM "{safe_table_name}"',
+                connection,
+            )
+
+            print(
+                "SQLite resource rows:",
+                sqlite_count.iloc[0]["row_count"],
+            )
+
+        finally:
+            connection.close()
+
+        print("\nSQLite database:", output_db)
+
+        section("Final cached tables")
+
+        pdb.list()
+
+        print("Returned table count:", pdb.num_tables())
+
+    finally:
+        pdb.close()
 
 
 if __name__ == "__main__":

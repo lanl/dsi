@@ -1,52 +1,75 @@
 """
-Example 1: Basic Zenodo keyword search.
+Example 1: Basic Zenodo discovery and resource retrieval.
 
-This example shows the simplest Zenodo backend workflow:
+This example demonstrates:
 
-- create backend
-- search Zenodo using keywords
-- list available DSI tables
-- view datasets and resources
+- Initialize the Zenodo backend with an empty cache.
+- Discover datasets using a Tier 1 keyword query.
+- Select a record and retrieve its resources using a Tier 2 query.
+- Inspect the cached tables.
 """
-
-import warnings
-
-from urllib3.exceptions import InsecureRequestWarning
 
 from dsi.backend.webserver.zenodo import Zenodo
 
-warnings.simplefilter("ignore", InsecureRequestWarning)
-
 
 def main():
-    zenodo = Zenodo(
-        params={
-            "keywords": "climate",
-            "limit": 3,
-        },
-        verify_ssl=False,
-    )
+    zenodo = Zenodo()
 
     try:
-        print("\nZenodo backend loaded successfully.")
+        print("\nZenodo backend initialized successfully.")
 
-        print("\nTable names:")
+        print("\nInitial cached tables:")
+        print(zenodo.list(collection=True))
+
+        print("\nTier 1: Discover datasets")
+
+        datasets = zenodo.query_artifacts({
+            "keywords": "climate",
+            "limit": 3,
+        })
+
+        print(
+            datasets[
+                ["dataset_id", "title", "resource_count"]
+            ].head()
+        )
+
+        if datasets.empty:
+            print("No datasets found.")
+            return
+
+        record_id = str(datasets.iloc[0]["dataset_id"])
+
+        print(f"\nTier 2: Retrieve resources for {record_id}")
+
+        resources = zenodo.query_artifacts({
+            "record_id": record_id,
+        })
+
+        print(
+            resources[
+                ["dataset_id", "name", "format", "url_valid"]
+            ].head()
+        )
+
+        print("\nCached table names:")
         print(zenodo.list(collection=True))
 
         print("\nTable list:")
         zenodo.list()
 
-        print("\nDatasets table:")
-        datasets = zenodo.get_table("datasets")
-        print(datasets.head())
+        print("\nCached datasets table:")
+        print(zenodo.get_table("datasets").head())
 
-        print("\nResources table:")
-        resources = zenodo.get_table("resources")
-        print(resources.head())
+        print("\nCached resources table:")
+        print(zenodo.get_table("resources").head())
 
-        print("\nShapes:")
+        print("\nTable shapes:")
         print("datasets:", datasets.shape)
         print("resources:", resources.shape)
+
+        print("\nNumber of cached tables:")
+        zenodo.num_tables()
 
     finally:
         zenodo.close()

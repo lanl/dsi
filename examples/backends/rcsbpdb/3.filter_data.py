@@ -1,100 +1,266 @@
+"""
+Example 3: Filter cached RCSBPDB data and download resources.
+
+This example demonstrates:
+
+- Tier 1 dataset discovery.
+- Tier 2 resource retrieval.
+- Plain string queries.
+- Relational string queries.
+- ValueObjects containing complete matching rows.
+- One-indexed row numbers.
+- Downloading selected validated resources.
+
+String queries search the existing cache without
+making additional RCSB API requests.
+"""
+
 from pathlib import Path
 from urllib.parse import urlparse
 
 import requests
 
-from dsi.dsi import DSI
+from dsi.backend.webserver.rcsbpdb import RCSBPDB
 
 
-def safe_filename_from_url(url: str) -> str:
-    path = urlparse(url).path
-    name = Path(path).name
-
-    if not name:
-        return "downloaded_resource"
-
-    return name
+def section(title):
+    print("\n" + "=" * 80)
+    print(title)
+    print("=" * 80)
 
 
-def download_file(url: str, output_path: Path) -> None:
-    response = requests.get(url, timeout=60)
-    response.raise_for_status()
-    output_path.write_bytes(response.content)
+def show_matches(matches, limit=5):
+    if not matches:
+        print("No matches.")
+        return
+
+    print("Matching rows:", len(matches))
+
+    for match in matches[:limit]:
+        print("\nTable:", match.t_name)
+        print("Row number:", match.row_num)
+        print("Match type:", match.type)
+
+        row = dict(zip(match.c_name, match.value))
+
+        for column, value in row.items():
+            if column != "raw_metadata":
+                print(f"  {column}: {value}")
+
+    if len(matches) > limit:
+        print(
+            f"\nShowing {limit} of {len(matches)} matches."
+        )
+
+
+def safe_filename_from_url(url):
+    name = Path(urlparse(url).path).name
+
+    return name or "downloaded_resource"
+
+
+def download_file(url, output_path):
+    temporary_path = output_path.with_name(
+        output_path.name + ".part"
+    )
+
+    try:
+        with requests.get(
+            url,
+            timeout=60,
+            stream=True,
+        ) as response:
+
+            response.raise_for_status()
+
+            with temporary_path.open("wb") as output:
+                for chunk in response.iter_content(
+                    chunk_size=8192
+                ):
+                    if chunk:
+                        output.write(chunk)
+
+        temporary_path.replace(output_path)
+
+    finally:
+        if temporary_path.exists():
+            temporary_path.unlink()
 
 
 def main():
-    dsi = DSI(
-        backend_name="RCSBPDB",
-        silence_messages=True,
-    )
+    pdb = RCSBPDB()
 
-    datasets_df = dsi.query(
-        {"keywords": "hemoglobin", "limit": 5},
-        collection=True,
-    )
+    try:
+        section("Tier 1: Discover datasets")
 
-    if datasets_df.empty:
-        print("\nNo PDB datasets were returned.")
-        dsi.close()
-        return
+        datasets = pdb.query_artifacts({
+            "keywords": "hemoglobin",
+            "limit": 5,
+        })
 
-    selected_pdb_id = datasets_df.iloc[0]["dataset_id"]
+        if "status" in datasets.columns:
+            print(datasets)
+            return
 
-    resources_df = dsi.query(
-        {"pdb_id": selected_pdb_id},
-        collection=True,
-    )
+        if datasets.empty:
+            print("No PDB datasets found.")
+            return
 
-    print(f"\nRetrieved resources for PDB entry: {selected_pdb_id}")
-    print(f"Cached table: {resources_df.attrs['table_name']}")
+        print(
+            datasets[
+                ["dataset_id", "title", "resource_count"]
+            ].to_string(index=False)
+        )
 
-    target_format = "pdb.gz"
+        section("Tier 2: Retrieve resources")
 
-    print(f"\nFiltering resources where format == '{target_format}'.")
+        resources = pdb.query_artifacts({
+            "pdb_id": "1CBS",
+        })
 
-    filtered_resources = resources_df[
-        resources_df["format"].fillna("").str.lower() == target_format
-    ]
+        resources_table = resources.attrs["table_name"]
 
-    columns = [
-        "resource_id",
-        "dataset_id",
-        "name",
-        "format",
-        "resource_type",
-        "download_url",
-    ]
-    existing_columns = [
-        column
-        for column in columns
-        if column in filtered_resources.columns
-    ]
+        print("Cached table:", resources_table)
 
-    print("\nMatching resources:")
-    print(filtered_resources[existing_columns])
+        if "status" in resources.columns:
+            print(resources)
+            return
 
-    download_dir = Path(__file__).resolve().parent / "downloaded_rcsbpdb_files"
-    download_dir.mkdir(exist_ok=True)
+        if resources.empty:
+            print("No validated resources found.")
+            return
 
-    print(f"\nDownloading {len(filtered_resources)} matching resource file(s) to:")
-    print(download_dir)
+        print(
+            resources[
+                ["dataset_id", "name", "format"]
+            ].to_string(index=False)
+        )
 
-    for _, row in filtered_resources.iterrows():
-        url = row.get("download_url")
+        section("Plain string query: hemoglobin")
+        show_matches(
+            pdb.query_artifacts("hemoglobin")
+        )
 
-        if not isinstance(url, str) or not url.strip():
-            continue
+        section("Plain string query: 1CBS")
+        show_matches(
+            pdb.query_artifacts("1CBS")
+        )
 
-        filename = row.get("name") or safe_filename_from_url(url)
-        output_path = download_dir / filename
+        section("Equality: format = cif")
+        show_matches(
+            pdb.query_artifacts("format = cif")
+        )
 
-        try:
-            download_file(url, output_path)
-            print(f"Downloaded: {output_path}")
-        except requests.RequestException as exc:
-            print(f"Failed to download {url}: {exc}")
+        section("Equality: format == pdb")
+        show_matches(
+            pdb.query_artifacts("format == pdb")
+        )
 
-    dsi.close()
+        section("Inequality: format != pdb")
+        show_matches(
+            pdb.query_artifacts("format != pdb")
+        )
+
+        section("Contains: format ~ cif")
+        show_matches(
+            pdb.query_artifacts("format ~ cif")
+        )
+
+        section("Contains: format ~~ pdb")
+        show_matches(
+            pdb.query_artifacts("format ~~ pdb")
+        )
+
+        section("Numeric comparison: resource_count >= 0")
+        show_matches(
+            pdb.query_artifacts("resource_count >= 0")
+        )
+
+        section("Numeric comparison: resource_count > 0")
+        show_matches(
+            pdb.query_artifacts("resource_count > 0")
+        )
+
+        section("Numeric comparison: resource_count <= 20")
+        show_matches(
+            pdb.query_artifacts("resource_count <= 20")
+        )
+
+        section("Numeric comparison: resource_count < 20")
+        show_matches(
+            pdb.query_artifacts("resource_count < 20")
+        )
+
+        section("Inclusive range: resource_count (0, 20)")
+        show_matches(
+            pdb.query_artifacts(
+                "resource_count (0, 20)"
+            )
+        )
+
+        section("Select compressed PDB resources")
+
+        target_format = "pdb.gz"
+
+        matches = pdb.query_artifacts(
+            f"format = {target_format}"
+        )
+
+        selected_resources = [
+            dict(zip(match.c_name, match.value))
+            for match in matches
+            if match.t_name == resources_table
+        ]
+
+        if not selected_resources:
+            print("No matching resource files found.")
+            return
+
+        print(
+            "Number of selected resources:",
+            len(selected_resources),
+        )
+
+        download_dir = (
+            Path(__file__).resolve().parent
+            / "downloaded_rcsbpdb_files"
+        )
+
+        download_dir.mkdir(exist_ok=True)
+
+        section("Download selected resources")
+
+        print("Output directory:", download_dir)
+
+        for resource in selected_resources:
+            url = resource.get("download_url")
+
+            if not isinstance(url, str) or not url.strip():
+                continue
+
+            filename = Path(
+                resource.get("name")
+                or safe_filename_from_url(url)
+            ).name
+
+            output_path = download_dir / filename
+
+            if output_path.exists():
+                print("Already downloaded:", output_path)
+                continue
+
+            try:
+                download_file(url, output_path)
+                print("Downloaded:", output_path)
+
+            except requests.RequestException as exc:
+                print(f"Download failed for {url}: {exc}")
+
+        section("Final cached tables")
+        pdb.list()
+
+    finally:
+        pdb.close()
 
 
 if __name__ == "__main__":
