@@ -1,0 +1,54 @@
+name: tests
+
+on:
+  push:
+    branches:
+    - main
+  pull_request:
+    branches:
+    - main
+
+jobs:
+  pytest:
+    name: ${{ matrix.test }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        test:
+        - dsi/tests/test_core.py
+        - dsi/tests/test_dsi.py
+        - dsi/plugins/tests/test_env.py
+        - dsi/plugins/tests/test_file_reader.py
+        - dsi/plugins/tests/test_file_writer.py
+        - dsi/plugins/tests/test_collection_reader.py
+        - dsi/backends/tests/test_sqlite.py
+        - dsi/backends/tests/test_duckdb.py
+        - dsi/backends/tests/test_sqlalchemy.py
+        - dsi/backends/tests/test_denodo.py
+        - dsi/backends/tests/test_ndp.py
+        - dsi/backends/tests/test_oceans11.py
+        - dsi/backends/tests/test_osti.py
+        - dsi/backends/tests/test_rcsbpdb.py
+        - dsi/backends/tests/test_zenodo.py
+    env:
+      PYTHONUNBUFFERED: 1
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-python@v6
+      id: py
+      with:
+        python-version: '3.11'
+    - uses: actions/cache@v4
+      id: env-cache
+      with:
+        path: ~/venv
+        key: venv-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements*.txt', 'pyproject.toml') }}
+    - if: steps.env-cache.outputs.cache-hit != 'true'
+      run: |
+        python -m venv ~/venv
+        ~/venv/bin/pip install -r requirements.extras.txt pytest sqlalchemy opencv-python
+    - run: echo "$HOME/venv/bin" >> "$GITHUB_PATH"
+    - run: pip install --no-deps .
+    - run: sudo apt-get update && sudo apt-get install -y graphviz
+    - run: pytest ${{ matrix.test }} -vv -s --maxfail=1 --full-trace --log-cli-level=INFO
