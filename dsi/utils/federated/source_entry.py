@@ -5,18 +5,6 @@ from dsi.backend.webserver import Webserver
 VALID_HPC_LOCATION_TYPES = ["github", "hpc", "hpc-kerberos", "url", "s3", "local"]
 
 
-def webserver_backend_names(module_collection):
-    '''
-    Returns valid webserver backend names by inspecting a Terminal's module_collection['backend'].
-    '''
-    names = []
-    for mod in module_collection.values():
-        for _, cls in inspect.getmembers(mod, inspect.isclass):
-            if cls.__module__ == mod.__name__ and issubclass(cls, Webserver) and cls is not Webserver:
-                names.append(cls.__name__)
-    return names
-
-
 def build_source_entry(valid_webserver_names, webserver_name=None, location_type=None,
                         location=None, path=None, submitter_name=""):
     '''
@@ -25,7 +13,6 @@ def build_source_entry(valid_webserver_names, webserver_name=None, location_type
 
     Args:
         valid_webserver_names: list of registered webserver backend names to validate against
-            (e.g. from webserver_backend_names()).
         webserver_name: a webserver backend name (e.g. "OSTI"), or None for an HPC source.
         location_type, location, path, submitter_name: HPC source fields, or None for a webserver.
     '''

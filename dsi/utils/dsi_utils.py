@@ -25,9 +25,11 @@ def ingest_or_overwrite_table(terminal, table_name, df):
         if table_name in existing:
             terminal.overwrite_table(table_name, df)
         else:
-            terminal.load_module('plugin', "Dataframe", "reader", collection=df, table_name=table_name)
-            terminal.artifact_handler(interaction_type='ingest')
-            terminal.active_metadata = OrderedDict()
+            try:
+                terminal.load_reader("Dataframe", collection=df, table_name=table_name)
+                terminal.ingest()
+            finally:
+                terminal.active_metadata = OrderedDict()
 
 
 def is_valid_sqlite_with_data(path: str) -> tuple[bool, str]:

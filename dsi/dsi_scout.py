@@ -6,10 +6,10 @@ import tempfile
 
 import pandas as pd
 
-from dsi.dsi import DSI
+from dsi.dsi import DSI, WEBSERVER_BACKENDS
 from dsi.utils.dsi_utils import ingest_or_overwrite_table
 from dsi.utils.federated.catalog_walk import walk_hpc_catalog
-from dsi.utils.federated.source_entry import build_source_entry, webserver_backend_names
+from dsi.utils.federated.source_entry import build_source_entry
 from dsi.utils.webserver_query import query_webserver
 
 _CROSSWALK_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "utils")
@@ -76,7 +76,7 @@ class DSIScout:
         '''
         Registers a webserver backend or HPC source. Raises ValueError on invalid or duplicate input.
         '''
-        valid_names = webserver_backend_names(self._store.t.module_collection['backend'])
+        valid_names = list(WEBSERVER_BACKENDS)
         entry = build_source_entry(valid_names, webserver_name, location_type, location, path, submitter_name)
         if entry in self.sources:
             raise ValueError("this backend/source is already registered.")
@@ -89,7 +89,7 @@ class DSIScout:
         Deletes a registered source. Takes the same arguments used in add_source. Raises ValueError
         if no matching entry is found.
         '''
-        valid_names = webserver_backend_names(self._store.t.module_collection['backend'])
+        valid_names = list(WEBSERVER_BACKENDS)
         entry = build_source_entry(valid_names, webserver_name, location_type, location, path, submitter_name)
         if entry not in self.sources:
             raise ValueError("no matching registered backend/source found.")
@@ -225,28 +225,13 @@ class DSIScout:
         return self._store.list(collection=collection)
 
     def summary(self, table_name=None):
-        return self._store.summary(table_name=table_name) if table_name else self._store.summary()
+        return self._store.summary(table_name=table_name)
 
     def display(self, table_name, **kwargs):
         return self._store.display(table_name, **kwargs)
 
     def get_table(self, table_name, **kwargs):
         return self._store.get_table(table_name, **kwargs)
-
-    def find(self, query_object, **kwargs):
-        return self._store.find(query_object, **kwargs)
-
-    def find_table(self, query_object, **kwargs):
-        return self._store.find_table(query_object, **kwargs)
-
-    def find_column(self, query_object, **kwargs):
-        return self._store.find_column(query_object, **kwargs)
-
-    def find_cell(self, query_object, **kwargs):
-        return self._store.find_cell(query_object, **kwargs)
-
-    def find_relation(self, condition_str, **kwargs):
-        return self._store.find_relation(condition_str, **kwargs)
 
     def num_tables(self):
         return self._store.num_tables()
