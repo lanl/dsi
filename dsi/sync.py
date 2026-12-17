@@ -201,9 +201,11 @@ class Sync:
             print("Collection object [", end="")
             last = -10
 
+        prev_mtime = dict(zip(curr_fs_table["file_origin"], curr_fs_table["modified_time"])) if not curr_fs_table.empty else None
+        folder_name = Path(local_loc).name
         for file in file_list:
-            parent_rel_file = Path(file).relative_to(Path(local_loc).parent)
-            rel_file = os.path.relpath(file,local_loc).replace("\\", "/")
+            rel_file = file[len(local_loc):]
+            parent_rel_file = f"{folder_name}/{rel_file}"            
             filepath = os.path.join(local_loc, rel_file).replace("\\", "/")
             st = os.stat(filepath)
             # append future location to st
@@ -227,10 +229,9 @@ class Sync:
             st_dict['file_remote'].append(rfilepath.replace("\\", "/"))
             st_list.append(st)
 
-            if not curr_fs_table.empty:
-                matches = curr_fs_table.loc[curr_fs_table["file_origin"] == rel_file, "modified_time"]
-                if matches.empty or matches.iloc[0] != st.st_mtime:
-                    remote_rel = rel_file if self.no_parent else parent_rel_file.as_posix()
+            if prev_mtime is not None:
+                if prev_mtime.get(rel_file) != st.st_mtime:
+                    remote_rel = rel_file if self.no_parent else parent_rel_file
                     self.edited_files[file] = remote_rel
 
                     d = posixpath.dirname(rfilepath)
@@ -295,7 +296,6 @@ class Sync:
         `custom_query`: an sql string to query the dsi and gufi index
 
         """
-        
         if isVerbose:
             print(f"dsi table name {dsi_table_name}")
 
