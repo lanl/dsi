@@ -67,13 +67,10 @@ class DSI_cli:
     '''
     A class for command line interface for DSI
     '''
-    t = []
-
-
     def __init__(self):
         self.name = None
         self.start_dir = os.getcwd() + "/"
-        self.scout = DSIScout(store_filename=".temp_dsi_scout.db", verbose=True)
+        self.scout = None
 
 
     def viewers_check(self):
@@ -112,17 +109,16 @@ class DSI_cli:
         self.start_dir = os.getcwd()
         self.db_path = os.path.join(self.start_dir, ".temp_dsi.db")
 
-        fnull = open(os.devnull, 'w')
         if not self.t.can_create_file_here(self.start_dir):
             print("Cannot start the DSI CLI due to write permissions in this directory. Please try elsewhere.")
-            with redirect_stdout(fnull):
+            with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
                 self.exit_cli([])
 
         if os.path.exists(self.db_path):
             os.remove(self.db_path)
 
         try:
-            with redirect_stdout(fnull):
+            with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
                 if backend=="duckdb":
                     self.t.load_backend('DuckDB', filename=self.db_path)
                     self.name = "duckdb"
@@ -133,9 +129,14 @@ class DSI_cli:
                     self.name = "sqlite"
         except Exception as e:
             print(f"backend ERROR: {e}")
-            with redirect_stdout(fnull):
+            with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
                 self.exit_cli([])
         print(f"Created a temporary {backend} DSI backend")
+
+        scout_path = os.path.join(self.start_dir, ".temp_dsi_scout.db")
+        if os.path.exists(scout_path):
+            os.remove(scout_path)
+        self.scout = DSIScout(store_filename=scout_path, verbose=True)
 
 
     def help_fn(self, args):
@@ -266,10 +267,13 @@ class DSI_cli:
         Exits the CLI
         '''
         print("\nExiting...")
-        fnull = open(os.devnull, 'w')
-        with redirect_stdout(fnull):
+        with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
             self.t.close()
-            self.scout.close()
+            if self.scout is not None:
+                self.scout.close()
+        for f in (getattr(self, "db_path", None), os.path.join(self.start_dir, ".temp_dsi_scout.db")):
+            if f and os.path.exists(f):
+                os.remove(f)
         exit(0)
 
 
@@ -290,9 +294,8 @@ class DSI_cli:
         if "/" not in filename:
             filename = os.path.join(self.start_dir, filename)
 
-        fnull = open(os.devnull, 'w')
         try:
-            with redirect_stdout(fnull):
+            with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
                 if table_name == "dsi_erd_gen":
                     self.t.load_writer("ER_Diagram", filename=filename)
                 elif "dsi_tb_" in table_name:
@@ -432,23 +435,17 @@ class DSI_cli:
         if args.workspace_folder is not None and args.workspace_folder != "":
             workspace_folder = args.workspace_folder
 
-        # small provision if no data in db:
-        if not self.t.valid_backend(self.t.loaded_backend):
-            fnull = open(os.devnull, 'w')
-            with redirect_stdout(fnull):
-                self.t.load_reader('Dictionary', collection={'location_type': ""}, table_name="federation")
-                self.t.ingest()
-                self.t.active_metadata = OrderedDict()
-
+        s = None
         try:
             s = Sync(self.db_path)
-            s.user_wrapper = True
+            s.t.user_wrapper = True
             print(f"Synchronizing data from {config_file} into {workspace_folder}")
             s.get(config_file=config_file, workspace_folder=workspace_folder)
-
         except Exception as e:
             print(f"federate ERROR: {str(e)}")
-            return
+        finally:
+            if s is not None:
+                s.t.close()
 
 
     def get_data_parser(self):
@@ -474,13 +471,17 @@ class DSI_cli:
         if "federation" not in curr_tables:
             print("get_data ERROR: Call 'federate' first to access data associated with a downloaded database.")
             return
-        
+
+        s = None
         try:
             s = Sync(self.db_path)
+            s.t.user_wrapper = True
             s.get_data(db_name, workspace_folder)
         except Exception as e:
             print(f"get_data ERROR: {e}")
-            return
+        finally:
+            if s is not None:
+                s.t.close()
 
 
     def list_tables(self, args):
@@ -601,7 +602,6 @@ class DSI_cli:
             
             print(f"\nPulling data from {source_type}:{source}:{path}")
             print(f"Download directory: {download_dir}\n")
-            print(source_type, source, path, download_dir, username, download_limit)
             db_info = pull_data(
                 location_type=source_type,
                 location=source,
@@ -653,12 +653,6 @@ class DSI_cli:
             print(f"query ERROR: {e}")
             return
 
-        if output and "WARNING" in output:
-            print("\n" + output[output.find("WARNING"):].replace("database", "backend"))
-
-        if query_data is None or (isinstance(query_data, pd.DataFrame) and query_data.empty):
-            return
-
         warned = bool(output) and "WARNING" in output
         if warned:
             msg = "\n" + output[output.find("WARNING"):].replace("database", "backend")
@@ -697,12 +691,11 @@ class DSI_cli:
                         output_df.loc[len(output_df)] = val.value
 
                 print(f'\nTable: {table_name}')
-                if output_df is not None:
-                    self.t.table_print_helper(output_df.columns.tolist(), output_df.values.tolist(), output_df.shape[0], num_rows=num_rows)
+                self.t.table_print_helper(output_df.columns.tolist(), output_df.values.tolist(), output_df.shape[0], num_rows=num_rows)
                 print()
             elif query_data[0].type in ["row", "cell"]:
                 print()
-                for val in query_data or []:
+                for val in query_data:
                     print(f"Table: {val.t_name}")
                     print(f"  - Columns: {val.c_name}")
                     print(f"  - Row Number: {val.row_num}")
@@ -764,9 +757,8 @@ class DSI_cli:
             return
 
         file_extension = dbfile.rsplit(".", 1)[-1] if '.' in dbfile else ''
-        fnull = open(os.devnull, 'w')
         try:
-            with redirect_stdout(fnull):
+            with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
                 backend_name = self.t.identify_backend(dbfile)
                 if backend_name:
                     t2 = Terminal()
@@ -804,7 +796,7 @@ class DSI_cli:
             table_keys = [k for k in self.t.active_metadata if k not in ("dsi_relations", "dsi_units")]
             if len(table_keys) > 1:
                 print(f"Loaded {dbfile} into the tables: {', '.join(table_keys)}")
-            else:
+            elif len(table_keys) == 1:
                 print(f"Loaded {dbfile} into the table {table_keys[0]}")
 
             self.t.num_tables()
@@ -977,22 +969,13 @@ class DSI_cli:
         '''
         new_name = args.filename
         file_extension = new_name.rsplit(".", 1)[-1] if '.' in new_name else ''
-        dsi_db_path = os.path.join(self.start_dir, ".temp_dsi.db")
-        final_name = None
-        if "sqlite" == self.name:
-            if file_extension.lower() in ["db", "sqlite", "sqlite3"]:
-                shutil.copyfile(dsi_db_path, os.path.join(self.start_dir, new_name))
-                final_name = new_name
-            else:
-                shutil.copyfile(dsi_db_path, os.path.join(self.start_dir, new_name) + ".sqlite")
-                final_name = new_name + ".sqlite"
-        elif "duckdb" == self.name:
-            if file_extension.lower() in ["db", "duckdb"]:
-                shutil.copyfile(dsi_db_path, os.path.join(self.start_dir, new_name))
-                final_name = new_name
-            else:
-                shutil.copyfile(dsi_db_path, os.path.join(self.start_dir, new_name) + ".duckdb")
-                final_name = new_name + ".duckdb"
+        valid_ext = {"sqlite": ["db", "sqlite", "sqlite3"], "duckdb": ["db", "duckdb"]}[self.name]
+        final_name = new_name if file_extension in valid_ext else f"{new_name}.{self.name}"
+        try:
+            shutil.copyfile(self.db_path, os.path.join(self.start_dir, final_name))
+        except OSError as e:
+            print(f"write ERROR: {e}\n")
+            return
         print(f"Successfully wrote all data to {final_name}\n")
     
 
