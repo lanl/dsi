@@ -120,10 +120,6 @@ class DSI_cli:
 
         if os.path.exists(self.db_path):
             os.remove(self.db_path)
-        
-        keywords = None
-        if backend.lower() == "ndp":
-            keywords = input("Enter NDP search keywords (e.g., climate, temperature): ").strip()
 
         try:
             with redirect_stdout(fnull):
@@ -131,10 +127,6 @@ class DSI_cli:
                     self.t.load_backend('DuckDB', filename=self.db_path)
                     self.name = "duckdb"
                     backend = "DuckDB"
-                elif backend.lower() == "ndp":
-                    self.t.load_backend('NDP', params={"keywords": keywords})
-                    self.name = "ndp"
-                    backend = "NDP"
                 else:
                     backend = "Sqlite"
                     self.t.load_backend('Sqlite', filename=self.db_path)
@@ -1110,11 +1102,11 @@ def main():
         exit(0)
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("-b", "--backend", type=str, default="sqlite", help="Supported backends are sqlite, duckdb, and ndp")
+    parser.add_argument("-b", "--backend", type=str, default="sqlite", help="Supported backends are sqlite and duckdb")
 
     args = parser.parse_args()
-    if args.backend.lower() not in ["sqlite", "duckdb", "ndp"]:
-        print("ERROR: Invalid backend input. Valid backends are: sqlite, duckdb, and ndp")
+    if args.backend.lower() not in ["sqlite", "duckdb"]:
+        print("ERROR: Invalid backend input. Valid backends are: sqlite and duckdb")
         exit(1)
     print("   ", textwrap.dedent(fr"""
          _____           ___
