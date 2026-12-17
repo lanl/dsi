@@ -360,37 +360,23 @@ class Zenodo(Webserver):
             Zenodo Webserver Query Guide
             ===========================
 
-            Initialization
-            --------------
-            Zenodo() validates the API connection and initializes
-            an empty OrderedDict cache.
-
-            No datasets or resources are retrieved during initialization.
-
             Dictionary input: remote API queries
             ------------------------------------
             The query tier is automatically determined by the input
-            parameters.
+            parameters. Both tiers return a pandas DataFrame and
+            update the corresponding cached table.
 
-            Search parameters select Tier 1.
-            Record IDs or DOIs select Tier 2.
+            Tier 1 - Dataset discovery
+            --------------------------
+            Discover Zenodo records and retrieve dataset-level metadata.
 
-            Both tiers return one pandas DataFrame and update the
-            corresponding in-memory cache.
-
-            Tier 1 - Dataset discovery and metadata retrieval
-            ------------------------------------------------
-            Use search parameters to discover research datasets.
-
-            Supported search parameters:
-
+            Search parameters:
                 keywords, q, communities, resource_type, access_right
 
-            Pagination and sorting parameters:
-
+            Pagination and sorting:
                 limit, size, page, sort
 
-            The default search limit is 25 records.
+            Default search limit: 25 records.
 
             Examples:
 
@@ -402,28 +388,23 @@ class Zenodo(Webserver):
 
                 {"communities": "example-community"}
 
-            To search for dataset-level metadata using a known DOI,
-            use a search expression instead of a direct DOI lookup:
+            To retrieve dataset-level metadata using a known DOI:
 
                 {"q": 'doi:"10.5281/zenodo.16537543"'}
 
-            A direct DOI or record ID lookup selects Tier 2.
-
             Returns:
-                Dataset-level metadata, including record IDs, DOIs,
-                titles, descriptions, publication dates, access
-                rights, resource counts, and landing-page URLs.
+                Dataset IDs, DOIs, titles, descriptions, publication
+                dates, access rights, resource counts, and metadata URLs.
 
-            Cached table:
-                datasets
+            Cached table: datasets
 
-            Tier 1 does not validate individual file URLs.
-            resource_count represents the number of advertised files.
+            Resource counts represent advertised files without
+            individual URL validation.
 
-            Tier 2 - Resource discovery and URL validation
-            ----------------------------------------------
-            Use known record IDs or DOIs to retrieve resources
-            associated with specific Zenodo records.
+
+            Tier 2 - Resource discovery
+            ---------------------------
+            Retrieve file-level metadata using record IDs or DOIs.
 
             Examples:
 
@@ -433,65 +414,40 @@ class Zenodo(Webserver):
 
                 {"record_id": ["16537543", "16537544"]}
 
-            Record IDs and DOIs may be provided individually or
-            as lists.
-
+            Record IDs and DOIs may be provided individually or as lists.
             Use either record_id or doi, not both.
 
-            Identifier lookups cannot be combined with search
-            filters, pagination, or sorting.
+            Identifier lookups cannot be combined with search filters,
+            pagination, or sorting.
 
             Returns:
-                File-level metadata, including resource IDs,
-                dataset IDs, file names, formats, sizes,
-                checksums, and validated download URLs.
+                Resource IDs, dataset IDs, file names, formats,
+                sizes, checksums, and validated download URLs.
 
-            Cached table:
-                resources
+            Cached table: resources
 
-            Tier 2 automatically calls validate_urls() before
-            returning and caching the resource table.
+            Only resources with successfully validated URLs are
+            returned. Complete files are not downloaded.
 
-            Only successfully validated URLs are included.
-            Missing, unavailable, and unverified URLs are excluded.
-
-            The backend returns file metadata and download pointers
-            without downloading complete files.
 
             String input: local cache queries
             --------------------------------
-            String queries search existing cached tables without
-            making additional Zenodo API requests.
+            Search cached data without making additional API requests.
+
+            Plain strings perform case-insensitive substring matching
+            across all non-missing cell values, including numeric values.
+
+            Relational queries filter a specified column in one table.
 
             Examples:
 
                 "climate"
                 "2"
-                "resource_count >= 2"
                 "dataset_id = 16537543"
                 "format = csv"
+                "resource_count >= 2"
                 "title ~~ climate"
                 "size (100, 900)"
-
-            Plain string queries perform case-insensitive substring
-            matching against string representations of all
-            non-missing cached cell values, including numeric
-            and Boolean values.
-
-            Each matching row is returned once per table.
-            Returned values retain their original data types.
-
-            Relational queries return matching rows from only
-            one cached table.
-
-            If dataset_id or raw_metadata is present in both
-            datasets and resources, the datasets table is preferred.
-
-            If the specified column exists in only one cached
-            table, that table is searched.
-
-            For other columns present in multiple cached tables,
-            a warning is printed and an empty list is returned.
 
             Supported relational operators:
 
@@ -503,38 +459,25 @@ class Zenodo(Webserver):
 
             Use single quotes for quoted relational values.
 
-            String queries return lists of DSI ValueObjects
-            containing complete matching rows.
+            If dataset_id or raw_metadata occurs in both cached tables,
+            the datasets table is preferred. Other ambiguous columns
+            produce a warning and return an empty list.
 
-            Row numbers are one-indexed.
-            Queries with no matches return an empty list.
+            String queries return complete matching rows as DSI
+            ValueObjects with one-indexed row numbers. Queries with
+            no matches return an empty list.
+
 
             Cache behavior
             --------------
-            The returned DataFrame contains its cached table name in:
+            The returned DataFrame identifies its cached table through:
 
                 result.attrs["table_name"]
 
             Repeated dictionary queries replace the corresponding
             cached table while preserving other cached tables.
-
-            get_table() and process_artifacts() return independent
-            copies of cached data.
-
-            Modifying these returned objects does not modify
-            the backend's internal cache.
-
-            Other operations
-            ----------------
-            list()              List cached tables.
-            num_tables()        Print and return the table count.
-            get_table()         Retrieve a copy of a cached table.
-            process_artifacts() Return a copy of all cached tables.
-            display()           Preview a cached table.
-            summary()           Summarize cached tables.
-            validate_urls()     Revalidate cached resource URLs.
-            close()             Close the HTTP session and clear cache.
         """).strip()
+
 
     # ------------------------------------------------------------------
     # Find/search methods
@@ -1676,17 +1619,6 @@ class Zenodo(Webserver):
             (column, [row.get(column) for row in rows])
             for column in columns
         )
-
-    
-    def get_tables(self):
-        return self.process_artifacts()
-
-
-    def get_tables_as_dataframes(self):
-        return {
-            table_name: self.get_table(table_name)
-            for table_name in self._cache
-        }
     
 
     def validate_urls(

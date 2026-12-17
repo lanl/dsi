@@ -409,23 +409,41 @@ def test_zenodo_cached_tables(loaded_backend):
 
     assert isinstance(tables, OrderedDict)
     assert list(tables) == ["datasets", "resources"]
-    assert all(isinstance(table, OrderedDict) for table in tables.values())
+    assert all(
+        isinstance(table, OrderedDict)
+        for table in tables.values()
+    )
 
     datasets = loaded_backend.get_table("datasets")
     resources = loaded_backend.get_table("resources")
 
     assert datasets["dataset_id"].tolist() == TEST_RECORD_IDS
-    assert set(resources["dataset_id"]).issubset(datasets["dataset_id"])
+    assert set(resources["dataset_id"]).issubset(
+        datasets["dataset_id"]
+    )
 
-    dataset_dict = loaded_backend.get_table("datasets", dict_return=True)
+    dataset_dict = loaded_backend.get_table(
+        "datasets",
+        dict_return=True,
+    )
+
     assert isinstance(dataset_dict, OrderedDict)
     assert dataset_dict["dataset_id"] == TEST_RECORD_IDS
 
-    assert loaded_backend.get_tables() == tables
+    frames = {
+        table_name: loaded_backend.get_table(table_name)
+        for table_name in loaded_backend.list(collection=True)
+    }
 
-    frames = loaded_backend.get_tables_as_dataframes()
-    pd.testing.assert_frame_equal(frames["datasets"], datasets)
-    pd.testing.assert_frame_equal(frames["resources"], resources)
+    pd.testing.assert_frame_equal(
+        frames["datasets"],
+        datasets,
+    )
+
+    pd.testing.assert_frame_equal(
+        frames["resources"],
+        resources,
+    )
 
 # =============================================================================
 # 4) Table Accessors
