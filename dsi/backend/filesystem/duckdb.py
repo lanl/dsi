@@ -734,7 +734,7 @@ class DuckDB(Filesystem):
                 val.row_num = value_row[1]
                 val.c_name = value_row[2].split(', ')
                 val.value = list(value_row[3:])
-                val.type = "cell"
+                val.type = "row"
                 value_obj_list.append(val)
             return value_obj_list
 
