@@ -6,7 +6,7 @@ from dsi.plugin.reader import FileReader
 class JSON(FileReader):
     """
     A DSI Reader for ingesting generic JSON data with flat key-value pairs.
-    
+
     This reader assumes that all values are primitive data types (e.g., str, int, float),
     and that there are no nested dictionaries, arrays, or complex structures.
 
@@ -15,7 +15,7 @@ class JSON(FileReader):
     def __init__(self, filenames, table_name = None, **kwargs) -> None:
         """
         Initializes the generic JSON reader with user-specified filenames
-        
+
         `filenames` : str or list of str
             Required input. One or more JSON file paths to be loaded into DSI.
             If multiple files are provided, all data must all correspond to the same table
@@ -42,7 +42,7 @@ class JSON(FileReader):
                 for key, val in file_content.items():
                     valid = (isinstance(val, SCALAR_TYPES) or 
                              (isinstance(val, list) and all(isinstance(item, SCALAR_TYPES) for item in val)))
-                    
+
                     if not valid:
                         raise TypeError("Generic JSON reader cannot handle nested data, only flat JSON values.")
                     if key not in temp_dict:

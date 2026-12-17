@@ -43,11 +43,11 @@ class Google_Datacard(YAML):
             for filename in self.datacard_files:
                 with open(filename, 'r') as yaml_file:
                     data = self._safe_load(yaml_file)
-                
+
                 section_headers = ["summary", "authorship", "overview", "provenance", "sampling_methods", "known_applications_and_benchmarks"]
                 if not set(data.keys()).issubset(section_headers):
                     raise KeyError(f"Error in reading {filename} data card. Please ensure section names match the ones in the Google template")
-                
+
                 field_names = []
                 sampling_fields = []
                 ml_fields = []
@@ -57,7 +57,7 @@ class Google_Datacard(YAML):
                             temp_data[inner_key] = [inner_val]
                         else:
                             temp_data[inner_key].append(inner_val)
-                            
+
                         if element == "sampling_methods":
                             sampling_fields.append(inner_key)
                         elif element == "known_applications_and_benchmarks":
@@ -67,10 +67,10 @@ class Google_Datacard(YAML):
 
                 if not set(field_names).issubset(expected_columns):
                     raise ValueError(f"Error in reading {filename} data card. Ensure all fields match the Google dc template")
-                
+
                 if not set(sampling_fields).issubset(['sampling_method_used', 'sampling_criteria1', 'sampling_criteria2', 'sampling_criteria3']):
                     raise KeyError(f"Error in reading {filename} data card. Ensure all fields in 'sampling_methods' match the Google dc template")
-                
+
                 if not set(ml_fields).issubset(['ml_applications', 'ml_model_name', 'evaluation_accuracy', 'evaluation_precision', 
                                                     'evaluation_recall', 'evaluation_performance_metric']):
                     raise KeyError(f"Error reading {filename}. Ensure all fields in 'known_applications_and_benchmarks' match the Google dc template")

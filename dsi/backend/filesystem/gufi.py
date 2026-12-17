@@ -55,7 +55,7 @@ class Gufi(Filesystem):
     def ingest_artifacts(self, query):
         raise NotImplementedError("Cannot ingest data with the GUFI backend")
 
-    
+
     # Query GUFI and DSI db ˘
     def query_artifacts(self, query):
         '''

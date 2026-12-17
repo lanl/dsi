@@ -461,13 +461,13 @@ class DSI_cli:
         workspace_folder = None
         if args.workspace_folder is not None and args.workspace_folder != "":
             workspace_folder = args.workspace_folder
-        
+
         try:
             curr_tables = self.t.list(True)
         except Exception:
             print("get_data ERROR: Call 'federate' first to access data associated with a downloaded database.")
             return
-        
+
         if "federation" not in curr_tables:
             print("get_data ERROR: Call 'federate' first to access data associated with a downloaded database.")
             return
@@ -564,10 +564,10 @@ class DSI_cli:
     def pull_data(self, args):
         """
         Pull data using the pull_data function.
-        
+
         Usage:
         pull_data source_type source path
-        
+
         source_type: github, HPC, URL, S3, or local
         source: hostname for HPC, bucket for S3, or descriptive name for others
         path: path to the file
@@ -577,29 +577,29 @@ class DSI_cli:
         path = args.path
         username = ""
         download_dir = os.getcwd()
-        
+
         # Validate location_type
         valid_types = ["github", "hpc", "hpc-kerberos", "url", "s3", "local"]
         if source_type.lower() not in valid_types:
             print(f"pull_data ERROR: location_type must be one of {', '.join(valid_types)}")
             return
-        
+
         # validate source is correct for HPC
         if source_type.lower() == "hpc":
             if "@" not in source:
                 print("pull_data ERROR: source must be 'user@hostname' to access the HPC")
                 return
             username, source = source.split("@")
-        
+
         # Create download directory if it doesn't exist
         os.makedirs(download_dir, exist_ok=True)
-        
+
         try:
             from dsi.utils.federated.federate_datasets import pull_data
-            
+
             # Default download limit: 100 MB
             download_limit = 100 * 1024 * 1024
-            
+
             print(f"\nPulling data from {source_type}:{source}:{path}")
             print(f"Download directory: {download_dir}\n")
             db_info = pull_data(
@@ -610,12 +610,12 @@ class DSI_cli:
                 username=username,
                 download_limit=download_limit
             )
-            
+
             if db_info:
                 print(f"\nSuccessfully downloaded to: {db_info['local_path']}")
             else:
                 print("\nFile was not downloaded (may already exist or was skipped)")
-        
+
         except ImportError as e:
             print(f"pull_data ERROR: Could not import pull_data function: {e}")
             return
@@ -861,7 +861,7 @@ class DSI_cli:
             else:
                 print("view ERROR: need to specify a DSI viewer to use")
             return
-        
+
         viewer = str(args[0]).lower()
         if viewer not in self.all_viewers.keys():
             print("view ERROR: This viewer does not exist.")
@@ -899,7 +899,7 @@ class DSI_cli:
             ml_code_filepath = os.path.join(os.path.dirname(__file__), "viewer", "ml_emulator.py")
             extra_args = [self.db_path, self.name]
             self.launch_streamlit_viewer(PORT, "ML Emulator", ml_code_filepath, extra_args=extra_args)
-            
+
         else:
             print("view ERROR: input viewer was invalid. Please try again.")
             return
@@ -915,7 +915,7 @@ class DSI_cli:
         else:
             subprocess.run(f'for /f "tokens=5" %a in (\'netstat -ano ^| findstr :{port}\') do taskkill /F /PID %a >nul 2>&1', 
                         shell=True, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        
+
         is_remote = any(os.environ.get(x) for x in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"])
         if is_remote:
             remote_user = getpass.getuser()
@@ -977,7 +977,7 @@ class DSI_cli:
             print(f"write ERROR: {e}\n")
             return
         print(f"Successfully wrote all data to {final_name}\n")
-    
+
 
     def __is_url(self, s):
         '''

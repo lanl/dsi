@@ -28,7 +28,7 @@ class TOML(FileReader):
             self.toml_files = filenames
         self.toml_data = OrderedDict()
         self.table_name = table_name
-    
+
     def has_table_headers(self, toml_text) -> bool:
         _TABLE_HEADER_RE = re.compile(r"^\s*\[(\[[^\]]+\]|[^\]]+)\]\s*(#.*)?$")
         for line in toml_text.splitlines():
@@ -109,22 +109,22 @@ class TOML(FileReader):
                             self.toml_data[k][v_key] = [None] * (file_counter) #top padding for column
                         #v_val guaranteed to be a list
                         self.toml_data[k][v_key].extend(v_val)
-                    
+
                     # after table is stored, pad bottom of col list in case inconsistent length
                     max_len = max(len(x) for x in self.toml_data[k].values())
                     for k1, v1 in self.toml_data[k].items():
                         self.toml_data[k][k1] = v1 + [None] * (max_len - len(v1))
-                
+
                 self.set_schema(self.toml_data)
             else:
                 if self.table_name is None:
                     raise ValueError(f"TOML file, {filename}, has one table which requires an input table name")
-                
+
                 for k,v in toml_dict.items():
                     if k not in self.toml_data.keys():
                         self.toml_data[k] = [None] * (file_counter)
                     self.toml_data[k].append(v)
-                
+
                 self.set_schema(OrderedDict([(self.table_name, self.toml_data)]))
 
             file_counter += 1

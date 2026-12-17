@@ -17,11 +17,11 @@ class Table_Plot(FileWriter):
 
         `filename` : str
             Name of the output file where the generated plot will be saved.
-        
+
         `display_cols`: list of str, optional, default is None.
             A list of column names to include in the plot. All included columns must contain
             numerical data. 
-            
+
             If None (default), all numerical columns in the specified table will be plotted.
         """
         super().__init__(filename, **kwargs)
@@ -44,7 +44,7 @@ class Table_Plot(FileWriter):
             raise RuntimeError("Cannot plot the units or relations table")
         if self.display_cols is not None and not set(self.display_cols).issubset(set(collection[self.table_name].keys())):
             raise ValueError(f"Input list of columns to plot for {self.table_name} is invalid")
-        
+
         numeric_cols = []
         not_plot_cols = []
         run_table_timesteps = []

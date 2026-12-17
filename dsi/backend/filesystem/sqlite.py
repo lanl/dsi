@@ -139,7 +139,7 @@ class Sqlite(Filesystem):
     def ingest_artifacts(self, collection, isVerbose=False):
         """
         Primary function to ingest a collection of tables into the defined SQLite database.
-        
+
         Creates the auto generated `runTable` if the corresponding flag was set to True when initializing a Core.Terminal
         Also creates a `dsi_units` table if any units are associated with the ingested data values.
 
@@ -178,7 +178,7 @@ class Sqlite(Filesystem):
                     for table in all_schema_tables:
                         pk_cols = list({v for k, v in pk_list if k == table})
                         fk_dict = {fks[1]: pks for pks, fks, in zip(pk_list, fk_list) if fks[0] == table}
-                        
+
                         #1. create new table using existing table's columns but with new relations
                             # use consistent naming scheme. ex: table1 --> table1_dsi_temmp
                         sql_table = self.sqlite_compatible_name(table)
@@ -204,7 +204,7 @@ class Sqlite(Filesystem):
                         #2. move all data from existing to new table
                         self.cur.execute(create_stmt)
                         self.cur.execute(f"INSERT INTO {sql_temp} SELECT * FROM {sql_table};")
-                    
+
                     # check if other non-schema tables have constraints -- if yes, make temp table, move data, and drop old table with schema tables
                     other_tables = list(set(db_tables) - all_schema_tables)
                     for table in other_tables:
@@ -226,12 +226,12 @@ class Sqlite(Filesystem):
                         self.cur.execute(f'DROP TABLE IF EXISTS {self.sqlite_compatible_name(table)};')
                         self.cur.execute(f"ALTER TABLE {self.sqlite_compatible_name(f'{table}_dsi_temp')} "
                                         f"RENAME TO {self.sqlite_compatible_name(table)};")
-                    
+
                     self.con.commit()
                     return # early return so dont make any other changes to db
                 else:
                     raise ValueError("Complex schemas can only be ingested after all referenced data tables are loaded.")
-                
+
             if self.runTable and artifacts:
                 runTable_create = "CREATE TABLE IF NOT EXISTS runTable (run_id INTEGER PRIMARY KEY AUTOINCREMENT, run_timestamp TEXT UNIQUE);"
                 self.cur.execute(runTable_create)
@@ -262,7 +262,7 @@ class Sqlite(Filesystem):
                         primary_table = self._sql_table_name(primaryTuple[0])
                         primary_col = self.sqlite_compatible_name(re.sub(r'[\r\n]+', ' ', primaryTuple[1].replace('-', '_')))
                         foreign_query += f", FOREIGN KEY ({sql_key}) REFERENCES {primary_table} ({primary_col})"
-                    
+
                     col_type, col_list = self.sql_type(tableData[key])
                     types.properties[sql_key] = col_list
 
@@ -270,7 +270,7 @@ class Sqlite(Filesystem):
                         types.unit_keys.append(sql_key + col_type + " PRIMARY KEY")
                     else:
                         types.unit_keys.append(sql_key + col_type)
-                
+
                 self.ingest_table_helper(types, foreign_query)
 
                 # skip insert if table is empty
@@ -286,16 +286,16 @@ class Sqlite(Filesystem):
                         str_query += "{} ({}) VALUES ({});".format(str(types.name), col_names, placeholders)
                     if isVerbose:
                         print(str_query)
-                    
+
                     rows = zip(*types.properties.values())
                     self.cur.executemany(str_query,rows)
-                    
+
                 self.types = types # This will only copy the last table from artifacts (collections input)
 
             dsi_units_data = self.cur.execute("PRAGMA table_info(dsi_units)").fetchall()
             if len(dsi_units_data) == 3 and dsi_units_data[1][1] == "column": # old dsi_units table exists
                 self.cur.execute('ALTER TABLE dsi_units RENAME COLUMN column TO column_name;') # only committed in later try/catch clause
-                
+
             if "dsi_units" in artifacts.keys():
                 create_query = "CREATE TABLE IF NOT EXISTS dsi_units (table_name TEXT, column_name TEXT, unit TEXT)"
                 self.cur.execute(create_query)
@@ -307,7 +307,7 @@ class Sqlite(Filesystem):
                         raise TypeError(f"Cannot ingest different units for the column {col_val} in {table_val}")
                     elif not unit_result:
                         self.cur.execute("INSERT INTO dsi_units VALUES (?, ?, ?)", [table_val, col_val, unit_val])
-            
+
             self.con.commit()
         except Exception:
             self.con.rollback()
@@ -333,7 +333,7 @@ class Sqlite(Filesystem):
         `dict_return` : bool, optional, default=False
             If True, returns the result as an OrderedDict.
             If False, returns the result as a pandas DataFrame.
-        
+
         Return : pandas.DataFrame or OrderedDict or None
             - If `query` includes UPDATE or ALTER: returns nothing
             - If `dict_return` is False: returns a DataFrame
@@ -355,7 +355,7 @@ class Sqlite(Filesystem):
             raise ValueError(check_sql_result[1])
         elif isinstance(check_sql_result, tuple) and check_sql_result[0]:
             command = check_sql_result[1]
-        
+
         data = None
         if command in {"SELECT", "PRAGMA"}:
             try:
@@ -398,7 +398,7 @@ class Sqlite(Filesystem):
     def get_table(self, table_name, dict_return = False):
         """
         Retrieves all data from a specified table without requiring knowledge of SQL.
-        
+
         This method is a simplified alternative to `query_artifacts()` for users who are only familiar with Python.
 
         `table_name` : str
@@ -513,7 +513,7 @@ class Sqlite(Filesystem):
         """
         Searches for all instances of `query_object` in the SQLite database at the table, column, and cell levels. 
         Includes partial matches as well.
-        
+
         `query_object` : int, float, or str
             The value to search for across all tables in the backend.
 
@@ -574,7 +574,7 @@ class Sqlite(Filesystem):
                     val.value = table_data
                     val.type = "table"
                     table_return_list.append(val)
-            
+
             if len(table_return_list) > 0:
                 return table_return_list
             return f"{query_object} is not a table name in this database"
@@ -595,7 +595,7 @@ class Sqlite(Filesystem):
             If False, `value` in the returned ValueObject will be the full list of column data.
 
         Return : List of ValueObjects if there is a match. 
-        
+
         ValueObject Structure:
             - t_name:   table name (str)
             - c_name:   list containing one element - the matching column name
@@ -605,7 +605,7 @@ class Sqlite(Filesystem):
                 - If range=False: list of column data
             - row_num:  None
             - type:
-            
+
                 - If range=True: 'range'
                 - If range=False: 'column'
         """
@@ -635,7 +635,7 @@ class Sqlite(Filesystem):
                             val.value = colData
                             val.type = "column"
                             col_return_list.append(val)
-            
+
             if len(col_return_list) > 0:
                 return col_return_list
             return f"{query_object} is not a column name in this database"
@@ -708,7 +708,7 @@ class Sqlite(Filesystem):
 
         `column_name` : str
             The name of the column to apply the relation to.
-        
+
         `relation` : str
             The operator and value to apply to the column. Ex: >4, <4, =4, >=4, <=4, ==4, !=4, (4,5), ~4, ~~4
 
@@ -799,7 +799,7 @@ class Sqlite(Filesystem):
         if not tableList:
             return None
         tableList = [table[0] for table in tableList if table[0] != "sqlite_sequence"]
-        
+
         info_list = []
         for table in tableList:
             sql_name = self.sqlite_compatible_name(table)
@@ -807,7 +807,7 @@ class Sqlite(Filesystem):
             num_cols = len(colList)
             num_rows = self.cur.execute(f"SELECT COUNT(*) FROM {sql_name}").fetchone()[0]
             info_list.append((table, num_cols, num_rows))
-        
+
         if collection:
             return [t[0] for t in info_list]
         else:
@@ -835,10 +835,10 @@ class Sqlite(Filesystem):
     def display(self, table_name, num_rows = 25, display_cols = None):
         """
         Returns all data from a specified table in this SQLite backend.
-        
+
         `table_name` : str
             Name of the table to display.
-        
+
         `num_rows` : int, optional, default=25
             Maximum number of rows to print. If the table contains fewer rows, only those are shown.
 
@@ -870,7 +870,7 @@ class Sqlite(Filesystem):
 
         `table_name` : str, optional
             If specified, only the numerical metadata for that table is returned as a Pandas DataFrame.
-            
+
             If None (default), names of all tables and metadata for each table is returned as a list.
             [table_name_list, table1_df, table2_df, table3df ...]
         """
@@ -938,7 +938,7 @@ class Sqlite(Filesystem):
                 """).fetchone()
             else:
                 min_val = max_val = avg_val = std_dev = None
-            
+
             if avg_val is not None and std_dev is None:
                 std_dev = 0
             rows.append([display_name, col_type, unique_vals, min_val, max_val, avg_val, std_dev])
@@ -1002,16 +1002,16 @@ class Sqlite(Filesystem):
                         raise TypeError(f"There are mismatched data types in {name}'s primary key column, {result}. Cannot update.")
                     if len(new_data) != len(set(new_data)):
                         raise ValueError(f"{name}'s primary key column, {result}, must have unique data")
-                    
+
                     rows = self.cur.execute(f"SELECT {self.sqlite_compatible_name(result)} FROM {self._sql_table_name(name)}").fetchall()
                     old_data = [row[0] for row in rows]
                     if old_data != new_data:
                         print(f"WARNING: The data in {name}'s primary key column was edited which could reorder rows in the table.")
-        
+
         for name in temp_data.keys():
             self.cur.execute(f"DROP TABLE IF EXISTS {self._sql_table_name(name)};")
             self.con.commit()
-        
+
         temp_runTable_bool = self.runTable
         self.runTable = False
 

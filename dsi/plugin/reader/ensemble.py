@@ -60,7 +60,7 @@ class Ensemble(FileReader):
                 total_df = concat([total_df, temp_df], axis=0, ignore_index=True)
             except Exception:
                 raise ValueError(f"Error in adding {filename} to existing Ensemble data. Please column names and data structure again.")
-        
+
         if self.sim_table:
             total_df['sim_id'] = range(1, len(total_df) + 1)
             total_df = total_df[['sim_id'] + [col for col in total_df.columns if col != 'sim_id']]
@@ -68,9 +68,9 @@ class Ensemble(FileReader):
         total_data = OrderedDict(total_df.to_dict(orient='list'))
         for col, coldata in total_data.items():  # replace NaNs with None
             total_data[col] = [None if isinstance(item, float) and isnan(item) else item for item in coldata]
-        
+
         self.csv_data[self.table_name] = total_data
-        
+
         if self.sim_table:
             sim_list = list(range(1, len(total_df) + 1))
             sim_dict = OrderedDict([('sim_id', sim_list)])
@@ -80,5 +80,5 @@ class Ensemble(FileReader):
             relation_dict["primary_key"].append(("simulation", "sim_id"))
             relation_dict["foreign_key"].append((self.table_name, "sim_id"))
             self.csv_data["dsi_relations"] = relation_dict
-       
+
         self.set_schema(self.csv_data)

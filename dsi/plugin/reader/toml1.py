@@ -50,7 +50,7 @@ class TOML1(FileReader):
             #         editedString = re.sub('}', '}"', editedString)
             #         temp_file.seek(0)
             #         temp_file.write(editedString)
-            
+
             toml_load_data = None
             with open(filename, 'rb') as toml_file:
                 toml_load_data = tomllib.load(toml_file)

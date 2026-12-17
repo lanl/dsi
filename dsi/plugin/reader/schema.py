@@ -44,7 +44,7 @@ class Schema(FileReader):
             for tableName, tableData in schema_content.items():
                 if self.target_table_prefix is not None:
                     tableName = self.target_table_prefix + "__" + tableName
-                
+
                 if "foreign_key" in tableData.keys():
                     for colName, colData in tableData["foreign_key"].items():
                         if self.target_table_prefix is not None:
@@ -54,10 +54,10 @@ class Schema(FileReader):
 
                 if "primary_key" in tableData.keys():
                     pkList.append((tableName, tableData["primary_key"]))
-            
+
             for pk in pkList:
                 if pk not in self.schema_data["dsi_relations"]["primary_key"]:
                     self.schema_data["dsi_relations"]["primary_key"].append(pk)
                     self.schema_data["dsi_relations"]["foreign_key"].append((None, None))
-            
+
             self.set_schema(self.schema_data)

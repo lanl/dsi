@@ -37,7 +37,7 @@ class VTK(FileReader):
         else:
             self.filenames = filenames
         self.table_name = table_name
-        
+
         self.readers = {
                 ".vti": ("vtkXMLImageDataReader", "VTK XML ImageData"),
                 ".vtm": ("vtkXMLMultiBlockDataReader", "VTK XML MultiBlockDataSet"),

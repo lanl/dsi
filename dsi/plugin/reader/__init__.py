@@ -39,7 +39,7 @@ class FileReader(StructuredMetadata, ABC):
             extra = set(data_dict.keys()) - set(expected_columns)
             if extra:
                 raise ValueError(f"Input dictionary for {reader_name} data card reader has extra columns: {', '.join(extra)}")
-            
+
             reordered_dict = OrderedDict((k, data_dict[k]) for k in expected_columns if k in data_dict)
             max_len = max(len(values) for values in reordered_dict.values())
             for value in reordered_dict.values():
@@ -50,7 +50,7 @@ class FileReader(StructuredMetadata, ABC):
             extra = set(data_dict.keys()) - set(expected_columns)
             if extra:
                 raise ValueError(f"Input dictionary for {reader_name} data card reader has extra columns: {', '.join(extra)}")
-            
+
             reordered_dict = OrderedDict((k, [data_dict[k]]) for k in expected_columns if k in data_dict) # make each value a list not scalar value
             return reordered_dict
         else:
@@ -61,7 +61,7 @@ class FileReader(StructuredMetadata, ABC):
         extra = df_cols - set(expected_columns)
         if extra:
             raise ValueError(f"Input DataFrame for {reader_name} data card reader has extra columns: {', '.join(extra)}")
-        
+
         result = OrderedDict(
             (col, data_df[col].tolist() if col in df_cols else [])
             for col in expected_columns
@@ -70,13 +70,13 @@ class FileReader(StructuredMetadata, ABC):
         max_len = max(len(values) for values in result.values())
         for value in result.values():
             value.extend([None] * (max_len - len(value)))
-        
+
         return result
 
     def check_type(self, text):
         """
         **Internal helper function** 
-        
+
         Function tests input text and returns a predicted compatible SQL Type
 
         `text`: text string

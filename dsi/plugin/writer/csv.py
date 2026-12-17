@@ -18,7 +18,7 @@ class Csv(FileWriter):
 
         `export_cols` : list of str, optional, default is None.
             A list of column names to include in the exported CSV file.
-            
+
             If None , all columns from the table will be included.
 
             - Ex: if a table has columns [a, b, c, d, e], and export_cols = [a, c, e], only those are writted to the CSV
@@ -41,9 +41,9 @@ class Csv(FileWriter):
             raise KeyError(f"{self.table_name} does not exist in memory")
         if self.export_cols is not None and not set(self.export_cols).issubset(set(collection[self.table_name].keys())):
             raise ValueError(f"Input list of column names to plot for {self.table_name} is invalid")
-        
+
         df = pd.DataFrame(collection[self.table_name])
-        
+
         if self.export_cols is not None:
             try:
                 df = df[self.export_cols]

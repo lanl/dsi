@@ -18,7 +18,7 @@ class SystemKernel(Environment):
     4. Kernel runtime config
 
     5. Kernel modules and module config
-    
+
     6. Container information, if containerized
     """
 

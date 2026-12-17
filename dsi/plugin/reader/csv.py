@@ -43,10 +43,10 @@ class Csv(FileReader):
         table_data = OrderedDict(total_df.to_dict(orient='list'))
         for col, coldata in table_data.items():  # replace NaNs with None
             table_data[col] = [None if isinstance(item, float) and isnan(item) else item for item in coldata]
-        
+
         if self.table_name is not None:
             self.csv_data[self.table_name] = table_data
         else:
             self.csv_data = table_data
-        
+
         self.set_schema(self.csv_data)

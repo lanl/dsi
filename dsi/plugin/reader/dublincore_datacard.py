@@ -51,7 +51,7 @@ class DublinCore_Datacard(FileReader):
                         if isinstance(val, list): # if multiple values for same property, convert to a comma-separated string
                             val = ", ".join(str(x) for x in val if x is not None)
                         temp_data[element[3:].lower()].append(val)
-                        
+
                 # old standard to deprecate eventually
                 else:
                     for element, val in data.items():
@@ -65,7 +65,7 @@ class DublinCore_Datacard(FileReader):
                 for v in temp_data.values():
                     if len(v) < max_len:
                         v.extend([None] * (max_len - len(v)))
-                
+
                 if all(v[-1] is None or v[-1] == "" for v in temp_data.values()):
                     raise ValueError(f"Error reading {filename} data card. All fields are empty.")
 

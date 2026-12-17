@@ -25,7 +25,7 @@ class DuckDB(Filesystem):
         self.con = duckdb.connect(filename, **kwargs)
         self.cur = self.con.cursor()
         self.runTable = DuckDB.runTable
-        
+
         keywords_df = self.cur.execute("SELECT * FROM duckdb_keywords();").fetchdf()
         filtered_df = keywords_df[keywords_df['keyword_category'] != 'unreserved']
         self.duckdb_keywords = filtered_df["keyword_name"].tolist()
@@ -70,13 +70,13 @@ class DuckDB(Filesystem):
             if any(x < DUCKDB_INT_MIN or x > DUCKDB_INT_MAX for x in non_null):
                 return " BIGINT", input_list
             return " INTEGER", input_list
-        
+
         if all(isinstance(x, dict) for x in non_null):
             # Find the superset of all keys in the list of dicts.
             all_keys = set()
             for x in non_null:
                 all_keys = all_keys | set(x.keys())
-            
+
             all_keys = sorted(all_keys)
             coerced_dicts = [dict(d) if d is not None else None for d in input_list]
             struct_fields = []
@@ -92,7 +92,7 @@ class DuckDB(Filesystem):
 
             # Return STRUCT type with the column types found above.
             return f" STRUCT({', '.join(struct_fields)})", coerced_dicts
-        
+
         if all(isinstance(x, list) for x in non_null):
             # Find type of list elements by recursively calling this self.sql_type().
             flat = []
@@ -100,7 +100,7 @@ class DuckDB(Filesystem):
                 if lst is None:
                     continue
                 flat.extend(lst)
-            
+
             elem_type, _ = self.sql_type(flat) if flat else (" VARCHAR", [])
 
             coerced_lists = []
@@ -187,7 +187,7 @@ class DuckDB(Filesystem):
     def ingest_artifacts(self, collection, isVerbose=False):    
         """
         Primary function to ingest a collection of tables into the defined DuckDB database.
-        
+
         Creates the auto generated `runTable` if the corresponding flag was set to True when initializing a Core.Terminal
         Also creates a `dsi_units` table if any units are associated with the ingested data values.
 
@@ -242,18 +242,18 @@ class DuckDB(Filesystem):
 
                     for table in drop_order:
                         self.cur.execute(f'DROP TABLE IF EXISTS "{table}";')
-                    
+
                     #do not reingest tables not in old or new schema as they will be the same
                     non_schema_tables = set(db_tables) - all_schema_tables 
                     for t in non_schema_tables:
                         del collect[t]
-                    
+
                     collect["dsi_relations"] = artifacts["dsi_relations"]
                     artifacts = collect
 
                 else:
                     raise ValueError("Complex schemas can only be ingested after all referenced data tables are loaded.")
-                
+
 
             table_order = artifacts.keys()
             if "dsi_relations" in artifacts.keys():
@@ -270,7 +270,7 @@ class DuckDB(Filesystem):
 
                 sequence_run_id = "CREATE SEQUENCE IF NOT EXISTS seq_run_id START 1;"
                 self.cur.execute(sequence_run_id)
-                
+
                 timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
                 runTable_insert = f"INSERT INTO runTable VALUES (nextval('seq_run_id'), '{timestamp}');"
                 self.cur.execute(runTable_insert)
@@ -299,17 +299,17 @@ class DuckDB(Filesystem):
                         primary_table = self._sql_table_name(primaryTuple[0])
                         primary_col = self.duckdb_compatible_name(re.sub(r'[\r\n]+', ' ', primaryTuple[1].replace('-', '_')))
                         foreign_query += f", FOREIGN KEY ({sql_key}) REFERENCES {primary_table} ({primary_col})"
-                    
+
                     col_type, col_list = self.sql_type(tableData[key])
                     types.properties[sql_key] = col_list
-                    
+
                     if dsi_name in artifacts.keys() and comboTuple in artifacts[dsi_name]["primary_key"]:
                         types.unit_keys.append(sql_key + col_type + " PRIMARY KEY")
                     else:
                         types.unit_keys.append(sql_key + col_type)
-                
+
                 self.ingest_table_helper(types, foreign_query)
-                
+
                 # skip insert if table is empty
                 if not all(v in ([], [""], [None]) for v in tableData.values()): 
                     col_names = ', '.join(types.properties.keys())
@@ -323,10 +323,10 @@ class DuckDB(Filesystem):
                         str_query += "{} ({}) VALUES ({});".format(str(types.name), col_names, placeholders)
                     if isVerbose:
                         print(str_query)
-                    
+
                     rows = zip(*types.properties.values())
                     self.cur.executemany(str_query,rows)
-                    
+
                 self.types = types # This will only copy the last table from artifacts (collections input)            
 
             if "dsi_units" in artifacts.keys():
@@ -367,7 +367,7 @@ class DuckDB(Filesystem):
         `dict_return` : bool, optional, default=False
             If True, returns the result as an OrderedDict.
             If False, returns the result as a pandas DataFrame.
-        
+
         Return : pandas.DataFrame or OrderedDict or None
             - If `query` includes UPDATE or ALTER: returns nothing
             - If `dict_return` is False: returns a DataFrame
@@ -438,7 +438,7 @@ class DuckDB(Filesystem):
     def get_table(self, table_name, dict_return = False):
         """
         Retrieves all data from a specified table without requiring knowledge of SQL.
-        
+
         This method is a simplified alternative to `query_artifacts()` for users who are only familiar with Python.
 
         `table_name` : str
@@ -533,7 +533,7 @@ class DuckDB(Filesystem):
             artifact["dsi_relations"]["primary_key"].append(curr_pk)
             artifact["dsi_relations"]["foreign_key"].append((row[0], row[1][0]))
             pk_list.append(curr_pk)
-        
+
         pkData = self.cur.execute("""SELECT table_name, constraint_column_names FROM duckdb_constraints() 
                                   WHERE constraint_type = 'PRIMARY KEY'""").fetchall()
         for pk_table, pk_col in pkData:
@@ -554,7 +554,7 @@ class DuckDB(Filesystem):
         """
         Searches for all instances of `query_object` in the DuckDB database at the table, column, and cell levels. 
         Includes partial matches as well.
-        
+
         `query_object` : int, float, or str
             The value to search for across all tables in the backend.
 
@@ -618,7 +618,7 @@ class DuckDB(Filesystem):
                     val.value = table_data
                     val.type = "table"
                     table_return_list.append(val)
-            
+
             if len(table_return_list) > 0:
                 return table_return_list
             return f"{query_object} is not a table name in this database"
@@ -639,7 +639,7 @@ class DuckDB(Filesystem):
             If False, `value` in the returned ValueObject will be the full list of column data.
 
         Return : List of ValueObjects if there is a match. 
-        
+
         ValueObject Structure:
             - t_name:   table name (str)
             - c_name:   list containing one element - the matching column name
@@ -649,7 +649,7 @@ class DuckDB(Filesystem):
                 - If range=False: list of column data
             - row_num:  None
             - type:
-            
+
                 - If range=True: 'range'
                 - If range=False: 'column'
         """
@@ -682,7 +682,7 @@ class DuckDB(Filesystem):
                             val.value = colData
                             val.type = "column"
                             col_return_list.append(val)
-            
+
             if len(col_return_list) > 0:
                 return col_return_list
             return f"{query_object} is not a column name in this database"
@@ -749,7 +749,7 @@ class DuckDB(Filesystem):
 
         `column_name` : str
             The name of the column to apply the relation to.
-        
+
         `relation` : str
             The operator and value to apply to the column. Ex: >4, <4, =4, >=4, <=4, ==4, !=4, (4,5), ~4, ~~4
 
@@ -882,10 +882,10 @@ class DuckDB(Filesystem):
     def display(self, table_name, num_rows = 25, display_cols = None):
         """
         Returns all data from a specified table in this DuckDB backend.
-        
+
         `table_name` : str
             Name of the table to display.
-        
+
         `num_rows` : int, optional, default=25
             Maximum number of rows to print. If the table contains fewer rows, only those are shown.
 
@@ -919,7 +919,7 @@ class DuckDB(Filesystem):
 
         `table_name` : str, optional
             If specified, only the numerical metadata for that table is returned as a Pandas DataFrame.
-            
+
             If None (default), names of all tables and metadata for each table is returned as a list.
             [table_name_list, table1_df, table2_df, table3df ...]
         """
@@ -978,7 +978,7 @@ class DuckDB(Filesystem):
                 """).fetchone()
             else:
                 min_val = max_val = avg_val = std_dev = None
-            
+
             if avg_val is not None and std_dev is None:
                 std_dev = 0
             rows.append([display_name, col_type, unique_vals, min_val, max_val, avg_val, std_dev])
@@ -1022,14 +1022,14 @@ class DuckDB(Filesystem):
                 collection = [collection]
         else:
             raise TypeError("inputs to overwrite_table() need to both be a list or (string, Pandas DataFrame).")
-        
+
         for name, data in zip(table_name, collection):
             temp_data[name] = OrderedDict(data.to_dict(orient='list'))
-        
+
         for name, data in zip(table_name, collection):
             if not_exists or "dsi_relations" not in temp_data.keys(): # skip PK check if no relations
                 continue
-            
+
             result = next((pk_tuple[1] for pk_tuple in temp_data["dsi_relations"]["primary_key"] if name in pk_tuple[0]), None)
             if result:
                 new_data = temp_data[name][result]
@@ -1083,10 +1083,10 @@ class DuckDB(Filesystem):
         **Internal use only. Do not call.**
 
         Checks if a user-loaded schema has circular dependencies. 
-        
+
         If no circular dependencies are found, returns a list of tables ordered from least
         dependent to most dependent, suitable for staged ingestion into the DuckDB backend.
-        
+
         **Note:** This method is intended for internal use only. DSI users should not call this directly.
 
         `tables` : list of str

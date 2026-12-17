@@ -37,5 +37,5 @@ class Bueno(FileReader):
         self.bueno_data = OrderedDict(total_df.to_dict(orient='list'))
         for col, coldata in self.bueno_data.items():  # replace NaNs with None
             self.bueno_data[col] = [None if isinstance(item, float) and isnan(item) else item for item in coldata]
-        
+
         self.set_schema(self.bueno_data)

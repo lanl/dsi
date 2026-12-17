@@ -20,7 +20,7 @@ class Parquet(FileWriter):
 
         `export_cols` : list of str, optional, default is None.
             A list of column names to include in the exported Parquet file.
-            
+
             If None , all columns from the table will be included.
 
             - Ex: if a table has columns [a, b, c, d, e], and export_cols = [a, c, e], only those are writted to Parquet
@@ -48,7 +48,7 @@ class Parquet(FileWriter):
             raise ValueError(f"Input list of column names to plot for {self.table_name} is invalid")
 
         df = pd.DataFrame(collection[self.table_name])
-        
+
         if self.export_cols is not None:
             try:
                 df = df[self.export_cols]

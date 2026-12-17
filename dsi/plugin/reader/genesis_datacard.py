@@ -29,21 +29,21 @@ class Genesis_Datacard(FileReader):
         """
         Extract YAML frontmatter from markdown content.
         Expects YAML between '---' delimiters.
-        
+
         Args:
             content: Markdown content string
-            
+
         Returns:
             YAML text or None if not found
         """
         # Pattern to match YAML frontmatter between --- delimiters
         pattern = r'^---\s*\n(.*?)\n---\s*\n'
         match = re.search(pattern, content, re.DOTALL | re.MULTILINE)
-        
+
         if match:
             return match.group(1), content[match.end():]
         return None, None
-    
+
     def get_value_by_partial_key(self, d, query):
         for k, v in d.items():
             if query in k:
@@ -96,13 +96,13 @@ class Genesis_Datacard(FileReader):
             if tag.startswith(item):
                 return tag.split(':')[1]
         return ""
-    
+
     class DataCardSchema(BaseModel):
         """
         Complete schema for scientific dataset datacards.
         Matches YAML frontmatter structure from datacard_template.md.
         """
-        
+
         # Core identification and metadata
         language: List[str] = Field(default_factory=list, description="Languages used in dataset/documentation")
         datacard_version: str = Field(..., description="Version of the datacard schema")
@@ -117,7 +117,7 @@ class Genesis_Datacard(FileReader):
         license: str = Field(default="", description="SPDX license identifier (e.g., CC-BY-4.0)")
         license_name: str = Field(default="", description="Full license name")
         license_link: str = Field(default="", description="URL to license text or LICENSE file")
-        
+
         # Authors and contact
         authors: List[Dict[str, Any]] = Field(default_factory=list, description="Dataset authors with name, affiliation, orcid, email")
 
@@ -125,14 +125,14 @@ class Genesis_Datacard(FileReader):
         contact_email: Optional[str] = Field("", description="Primary contact email")
         sponsor_orgs: List[str] = Field(default_factory=list, description="Organizations sponsoring/funding the collection of data")
         research_orgs: List[str] = Field(default_factory=list, description="Research organizations affiliated with this data")
-        
+
         # Dataset characteristics
         dataset_type: Optional[str] = Field("", description="Type of dataset: experimental, simulation, observational, etc.")
         description: Optional[str] = Field("", description="Comprehensive dataset description")
         issue_date: Optional[str] = Field("", description="Date this data was published. Publication date in YYYY-MM-DD format")
         report_number: Optional[str] = Field("", description="Lab release number (SAND for Sandia, LAUR for LANL, etc.). Report number for only this data card")
         doi: Optional[str] = Field("", description="Digital Object Identifier for the dataset")
-        
+
         # Data access and location
         access_url: Optional[str] = Field("", description="Primary URL to access/download the data")
         download_url: Optional[str] = Field("", description="Direct download URL for dataset files")
@@ -146,7 +146,7 @@ class Genesis_Datacard(FileReader):
         data_size: Optional[str] = Field("", description="Total dataset size")
         checksum_algorithm: Optional[str] = Field("", description="Checksum algorithm (md5, sha256, etc.)")
         checksum_value: Optional[str] = Field("", description="Checksum value for verification")
-        
+
         # Security classification and sensitivity (REQUIRED for national lab datasets)
         classification: Optional[str] = Field("", description="Security classification (U, CUI, C, S, TS)")
         marking: Optional[str] = Field("", description="Classification marking (UUR, CUI, CUI//SP-PRVCY, etc.)")
@@ -157,14 +157,14 @@ class Genesis_Datacard(FileReader):
         data_rights: Optional[str] = Field("", description="Data rights and ownership information")
         classification_reason: Optional[str] = Field("", description="Reason for classification")
         declassification_date: Optional[str] = Field("", description="Date when data will be declassified")
-        
+
         # API access information (optional)
         api_endpoint: Optional[str] = Field("", description="Base URL for API access")
         api_documentation: Optional[str] = Field("", description="URL to API documentation")
         api_authentication: Optional[str] = Field("", description="Authentication method (none, api_key, oauth2, certificate)")
         api_version: Optional[str] = Field("", description="API version")
         api_rate_limit: Optional[str] = Field("", description="Rate limiting information")
-        
+
 
         overview: str = Field(default="", description="Detailed overview of the dataset, including its scientific context and significance")
 
@@ -187,7 +187,7 @@ class Genesis_Datacard(FileReader):
         usage_example_code: Optional[str] = Field(default="", description="")
 
         provenance: Optional[str] = Field(default="", description="")
-        
+
         #part of dataseheet for dataset section
         dataset_motivation: Optional[str] = Field(default="", description="")
         dataset_composition: Optional[str] = Field(default="", description="")
@@ -206,15 +206,15 @@ class Genesis_Datacard(FileReader):
     def parse_datacard(self, content: str) -> Optional[DataCardSchema]:
         """
         Parse markdown content into a DataCardSchema object.
-        
+
         Args:
             content: Complete markdown content with YAML frontmatter
-            
+
         Returns:
             DataCardSchema object or None if parsing fails
         """
         yaml_text, free_form_text = self.extract_yaml_block(content)
-        
+
         if yaml_text:
             try:
                 data = yaml.safe_load(yaml_text)
@@ -327,7 +327,7 @@ class Genesis_Datacard(FileReader):
                         actual_key, _ = self.get_value_by_partial_key(free_form_dict, header)
                         if actual_key is not None:
                             del free_form_dict[actual_key]
-                    
+
 
                     return datacard, free_form_dict
             except yaml.YAMLError as e:
@@ -338,7 +338,7 @@ class Genesis_Datacard(FileReader):
                 if e.args:
                     e.args = (f'Validation error: {str(e.args[0])}',)
                 raise
-        
+
         return None, None
 
     def add_rows(self) -> None:
@@ -348,7 +348,7 @@ class Genesis_Datacard(FileReader):
         for filename in self.markdown_files:
             with open(filename, 'r', encoding='utf-8') as f:
                 content = f.read()
-            
+
             datacard, remaining_dict = self.parse_datacard(content)
             if datacard:
                 for name, value in vars(datacard).items():
@@ -357,12 +357,12 @@ class Genesis_Datacard(FileReader):
                     self.genesis_datacard_data[name].append(value)
             else:
                 raise ValueError(f"Failed to parse datacard from {filename}")
-            
+
             if remaining_dict:
                 max_len = max(len(v) for v in self.genesis_datacard_data.values()) - 1 # -1 so don't include newest additions
                 for name, value in remaining_dict.items():
                     if name not in self.genesis_datacard_data.keys():
                         self.genesis_datacard_data[name] = [None] * max_len # padding this with None at top
                     self.genesis_datacard_data[name].append(value)
-        
+
         self.set_schema(OrderedDict([("genesis_datacard", self.genesis_datacard_data)]))

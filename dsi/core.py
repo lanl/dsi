@@ -77,7 +77,7 @@ class Terminal:
         self.new_tables = None
         self.dsi_tables = ["runtable", "filesystem", "dublin_core_datacard",
                            "schema_org_datacard", "google_datacard", "genesis_datacard"]
-        
+
         self.logger = logging.getLogger("dsi.core")
         if debug in (1, 2) and not self.logger.handlers:
             handler = logging.FileHandler('debug.log', mode='w')
@@ -303,7 +303,7 @@ class Terminal:
             if self.loaded_backend is not None:
                 self.loaded_backend.close()
             self.loaded_backend = backend
-            
+
             self._log('info', f'{class_.__name__} backend loaded successfully.')
 
 
@@ -382,7 +382,7 @@ class Terminal:
             if 'query' in inspect.signature(backend.query_artifacts).parameters:
                 self._log('info', f"Query to get data: {query}")
                 kwargs['query'] = query
-    
+
             try:
                 query_data = backend.query_artifacts(**kwargs)
             except Exception as e:
@@ -422,7 +422,7 @@ class Terminal:
         """
         with self._timed(f'Getting data from the table: {table_name} in the loaded backend'):
             backend = self._require_backend('get data from a table')
-        
+
             try:
                 output = backend.get_table(table_name, dict_return)
             except Exception as e:
@@ -649,39 +649,39 @@ class Terminal:
         - Cleaned escape characters
         - Limited column widths
         """
-        
+
         def clean_and_truncate(value, max_width=50):
             """Clean escape chars and truncate long text"""
             if value is None:
                 return 'None'
-            
+
             val_str = str(value)
-            
+
             # Clean escape sequences
             val_str = val_str.replace('\\r\\n', ' ')  # Line breaks
             val_str = val_str.replace('\\n', ' ')     # Newlines
             val_str = val_str.replace('\\r', ' ')     # Carriage returns
             val_str = val_str.replace("\\'", "'")     # Escaped quotes
             val_str = val_str.replace('\\"', '"')     # Escaped double quotes
-            
+
             # Remove unicode escape sequences like \x89
             val_str = re.sub(r'\\x[0-9a-fA-F]{2}', '', val_str)
-            
+
             # Collapse multiple spaces
             val_str = ' '.join(val_str.split())
-            
+
             # Truncate if too long
             if len(val_str) > max_width:
                 val_str = val_str[:max_width-3] + '...'
-            
+
             return val_str
-        
+
         # Process all rows first (clean and truncate)
         cleaned_rows = []
         for row in rows:
             cleaned_row = [clean_and_truncate(val, max_col_width) for val in row]
             cleaned_rows.append(cleaned_row)
-        
+
         # Determine max width for each column (capped at max_col_width)
         col_widths = []
         for i, h in enumerate(headers):
@@ -692,12 +692,12 @@ class Terminal:
             )
             # Cap at max_col_width
             col_widths.append(min(max(header_len, max_data_len), max_col_width))
-        
+
         # Print header
         header_row = " | ".join(f"{headers[i]:<{col_widths[i]}}" for i in range(len(headers)))
         print("\n" + header_row)
         print("-" * len(header_row))
-        
+
         # Print each row
         for row in cleaned_rows[:num_rows]:
             print(" | ".join(
@@ -944,7 +944,7 @@ class Terminal:
                raise ValueError(f"Invalid input range: '{relation}'. The lower value must come first.")
         else:
             relation = f"{result[1]} {wrap_in_quotes(result[2])}"
-        
+
         try:
             return_object = backend.find_relation(column_name, relation)
         except Exception as e:

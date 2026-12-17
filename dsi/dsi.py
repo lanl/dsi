@@ -56,7 +56,7 @@ class DSI:
             If not specified, a temporary, hidden backend file is created for users to analyze their data.
             If specified and backend file already exists, it is activated for a user to explore its data.
             If specified and backend file does not exist, a file with this name is created.
-            
+
             Accepted file extensions for DSI-compatible backends:
                 - If backend_name = "Sqlite" → .db, .sqlite, .sqlite3
                 - If backend_name = "DuckDB" → .duckdb, .db
@@ -132,7 +132,7 @@ class DSI:
 
             backend_name = backend_class.__name__
             self.read_only_flag = backend_class.read_only
-            
+
             # Handle read-only backends (currently only Webserver backends)
             if self.read_only_flag:
                 self.database_name = None
@@ -195,7 +195,7 @@ class DSI:
 
         with ThreadPoolExecutor(max_workers=len(WEBSERVER_BACKENDS)) as pool:
             reachable = dict(zip(WEBSERVER_BACKENDS, pool.map(probe, WEBSERVER_BACKENDS)))
-        
+
         for name, description in WEBSERVER_BACKENDS.items():
             if reachable[name]:
                 print(f"{name} : {description}")
@@ -210,7 +210,7 @@ class DSI:
         `filename` : str, optional
             Path to a JSON file describing the relationships of the tables in a database.
             The schema should follow the format described in :ref:`user_schema_example_label`
-        
+
         `return` : If filename = None, returns the structural schema of this backend - table/col names and their units.
         **If loading a relational schema, this function must be called before reading in any associated data files**
         """
@@ -218,7 +218,7 @@ class DSI:
             if self.read_only_flag:
                 backend_name = self.loaded_backend.__class__.__name__
                 raise RuntimeError(f"schema() ERROR: {backend_name} is a read-only backend. A relational schema cannot be added.")
-            
+
             if not os.path.exists(filename):
                 raise RuntimeError("schema() ERROR: Input schema file must have a valid filepath. Please check again.")
             if self.schema_read:
@@ -385,7 +385,7 @@ class DSI:
             Name to assign to the loaded table.
 
             Required when using the `Collection` reader to load a dictionary or pandas DataFrame representing only one table.
-            
+
             Recommended when the input file contains a single table for the `CSV`, `Parquet`, `JSON`, `VTK`, or `Ensemble` reader.
         """
         if self.read_only_flag:
@@ -479,7 +479,7 @@ class DSI:
 
         `collection` : bool, optional, default False.
             If True, returns the result as a pandas DataFrame or python dictionary.
-            
+
             If False (default), prints the result.
 
         `update` : bool, optional, default False.
@@ -577,7 +577,7 @@ class DSI:
                             output_dict[val.t_name] = pd.DataFrame([val.value], columns=val.c_name)
                         else:
                             output_dict[val.t_name].loc[len(output_dict[val.t_name])] = val.value
-                    
+
                     return list(output_dict.values())
 
             # should realistically never run
@@ -591,7 +591,7 @@ class DSI:
     def get_table(self, table_name, collection = False, update = False):
         """
         Retrieves all data from a specified table without requiring knowledge of the active backend's query language.
-        
+
         This method offers a simplified alternative to `query()` for retrieving a full table data without using SQL.
 
         `table_name` : str
@@ -599,14 +599,14 @@ class DSI:
 
         `collection` : bool, optional, default False.
             If True, returns the result as a pandas DataFrame.
-            
+
             If False (default), prints the result.
-        
+
         `update` : bool, optional, default False.
             If True, includes a 'dsi_table_name' column required for ``dsi.update()``. 
 
             If False (default), return object does not include this column.
-        
+
         `return`: If `table_name` does not exist in the backend, then nothing is returned or printed
         """
         if self.schema_read:
@@ -616,7 +616,7 @@ class DSI:
         if self.read_only_flag and update:
             backend_name = self.loaded_backend.__class__.__name__
             raise RuntimeError(f"get_table() ERROR: {backend_name} is a read-only backend. Data cannot be updated.")
-        
+
         try:
             f = io.StringIO()
             with redirect_stdout(f):
@@ -651,7 +651,7 @@ class DSI:
         `query` : str
             A column-level condition that must be in the format of a [column name] [operator] [value]. 
             The value can be a string or number. Valid operators as example queries:
-            
+
             - age > 4 
             - age < 4 
             - age >= 4 
@@ -665,7 +665,7 @@ class DSI:
 
         `collection` : bool, optional, default False.
             If True, returns a pandas DataFrame representing a subset of table rows that satisfy the `query`.
-            
+
             If False (default), prints the result.
 
         `update` : bool, optional, default False.
@@ -682,7 +682,7 @@ class DSI:
         if self.read_only_flag and collection and update:
             backend_name = self.loaded_backend.__class__.__name__
             raise RuntimeError(f"find() ERROR: {backend_name} is a read-only backend. Data cannot be updated.")
-        
+
         query = query.replace("\\'", "'") if isinstance(query, str) and "\\'" in query else query
         query = query.replace('\\"', '"') if isinstance(query, str) and '\\"' in query else query
 
@@ -693,7 +693,7 @@ class DSI:
         operators = ['==', '!=', '>=', '<=', '=', '<', '>', '(', "~", "~~"]
         if not any(op in query for op in operators):
             raise RuntimeError("find() ERROR: Input must contain an operator. Format: [column] [operator] [value]")
-        
+
         msg = f"Finding all rows where '{query}' in the active backend"
         logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
 
@@ -707,7 +707,7 @@ class DSI:
             if e.args:
                 e.args = (f'find() ERROR: {str(e.args[0]).replace("query_object", "query")}',) + e.args[1:]
             raise 
-        
+
         if output and "WARNING" in output:
             warn_msg = output[output.find("WARNING"):]
             if "artifact_handler" in warn_msg:
@@ -786,7 +786,7 @@ class DSI:
             if e.args:
                 e.args = (f'search() ERROR: {str(e.args[0])}',) + e.args[1:]
             raise
-        
+
         if find_cell is None:
             print(f"WARNING: {val} was not found in this backend\n")
             return
@@ -805,7 +805,7 @@ class DSI:
                     output_dict[val.t_name] = pd.DataFrame([val.value], columns=val.c_name)
                 else:
                     output_dict[val.t_name].loc[len(output_dict[val.t_name])] = val.value
-            
+
             return list(output_dict.values())
 
 
@@ -832,7 +832,7 @@ class DSI:
         if self.read_only_flag:
             backend_name = self.loaded_backend.__class__.__name__
             raise RuntimeError(f"update() ERROR: {backend_name} is a read-only backend. Data cannot be updated.")
-        
+
         if self.schema_read:
             raise RuntimeError("update() ERROR: Cannot update() until all associated data is loaded after a complex schema")
         if not self.t.valid_backend(self.loaded_backend):
@@ -992,7 +992,7 @@ class DSI:
 
         `writer_name` : str        
             Name of the DSI Writer to export data. 
-            
+
             If using a DSI-supported Writer, this should be one of the writer_names from `list_writers()`.
 
             If using a custom Writer, provide the relative file path to the Python script with the Writer.  
@@ -1067,7 +1067,7 @@ class DSI:
         except Exception as e:
             self.t._prefix_error(e, 'list() ERROR')
             raise
-        
+
         return table_list if collection else None
 
 
@@ -1093,7 +1093,7 @@ class DSI:
             raise RuntimeError("ERROR: Cannot call summary() until all associated data is loaded after a complex schema")
         if not self.t.valid_backend(self.loaded_backend):
             raise RuntimeError("ERROR: Cannot call summary() on an empty backend. Please ensure there is data in it.")
-        
+
         try:
             summary_df = self.t.summary(table_name, collection)
         except Exception as e:
@@ -1126,10 +1126,10 @@ class DSI:
     def display(self, table_name, num_rows = 25, display_cols = None):
         """
         Prints data from a specified table in the active backend.
-        
+
         `table_name` : str
             Name of the table to display.
-         
+
         `num_rows` : int, optional, default=25
             Maximum number of rows to print. If the table contains fewer rows, only those are shown.
 
@@ -1165,7 +1165,7 @@ class DSI:
         """
         with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
             self.t.close()
-        
+
         if not self.silence_messages:
             print("Closing this instance of DSI()")
 
@@ -1230,7 +1230,7 @@ class DSI:
             from dsi.utils.version_control.dsi_vcs import Version
         except Exception:
             raise RuntimeError("You are trying to use DSI Versioning. Please run requirements.extras.txt")
-            
+
         if command == "init":
             if args is None:
                 raise RuntimeError("version() ERROR: 'init' command requires a 'root_folder' argument specifying the name of the root folder for the versioning repository.")

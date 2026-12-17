@@ -19,7 +19,7 @@ class Cloverleaf(FileReader):
         else:
             self.folder_path = folder_path[:-1]
         self.cloverleaf_data = OrderedDict()
-            
+
     def add_rows(self) -> None:
         """
         Flattens data from each simulation's input file as a row in the `input` table.
@@ -35,7 +35,7 @@ class Cloverleaf(FileReader):
         all_runs = sorted([f.name for f in os.scandir(self.folder_path) if f.is_dir() and not f.name.startswith('.') ])
         for run_name in all_runs:
             input_file = f"{self.folder_path}/{run_name}/clover.in"
-            
+
             input_dict["sim_id"].append(sim_num)
             with open(input_file, 'r') as f:
                 input_lines = [line.strip() for line in f if line.strip()]
@@ -61,7 +61,7 @@ class Cloverleaf(FileReader):
                 else:
                     prefix = ""
                     tokens = line.split()
-                
+
                 for token in tokens:
                     if '=' in token:
                         key, value = token.split('=', 1)
@@ -71,11 +71,11 @@ class Cloverleaf(FileReader):
                         input_dict[full_key].append(self.check_type(value))
                         if full_key == "end_step":
                             num_timesteps = self.check_type(value)
-            
+
             output_file = f"{self.folder_path}/{run_name}/clover.out"
             with open(output_file, 'r') as f:
                 output_lines = [line.strip() for line in f if line.strip()]
-            
+
             for index, line in enumerate(output_lines):
                 if line[:6] != "Step  ":
                     continue
@@ -87,7 +87,7 @@ class Cloverleaf(FileReader):
                     next_line = index + 10
                 elif total_line[1][-1] == "0":
                     next_line = index + 3
-                
+
                 wall_line = output_lines[next_line+1].strip().split()
                 wall_line[0] = f"{wall_line[0]}_{wall_line[1]}"
                 if next_line == index + 10:

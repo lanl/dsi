@@ -29,11 +29,11 @@ class Parquet(FileReader):
         else:
             self.filenames = filenames
         self.table_name = table_name
-    
+
     def add_rows(self) -> None:
         """Parses Parquet data and stores data into a table as an Ordered Dictionary."""
         total_df = DataFrame()
-        
+
         for filename in self.filenames:
             table = pq.read_table(filename).to_pandas()
             try:
@@ -49,5 +49,5 @@ class Parquet(FileReader):
             self.parquet_data[self.table_name] = table_data
         else:
             self.parquet_data = table_data
-        
+
         self.set_schema(self.parquet_data)

@@ -52,7 +52,7 @@ class ER_Diagram(FileWriter):
 
         if self.target_table_prefix is not None and not any(self.target_table_prefix in element for element in collection.keys()):
             raise ValueError(f"The target_table_prefix '{self.target_table_prefix}' does not exist. Please enter a valid prefix for table names.")
-        
+
         manual_dot = False
         try: from graphviz import Digraph
         except ModuleNotFoundError: 
@@ -79,12 +79,12 @@ class ER_Diagram(FileWriter):
                 continue
             elif self.target_table_prefix is not None and self.target_table_prefix not in tableName:
                 continue
-            
+
             html_table = ""
             if manual_dot:
                 html_table = f"{tableName} [label="
             html_table += f"<<TABLE CELLSPACING=\"0\"><TR><TD COLSPAN=\"{num_tbl_cols}\"><B>{tableName}</B></TD></TR>"
-            
+
             col_list = list(tableData.keys())
             if tableName == "dsi_units":
                 col_list = ["table_name", "column_name", "unit"]
@@ -115,7 +115,7 @@ class ER_Diagram(FileWriter):
                 if curr_row % num_tbl_cols == 0:
                     inner_brace = 0
                     html_table += "</TR>"
-            
+
             if inner_brace:
                 html_table += "</TR>"
             html_table += "</TABLE>>"
@@ -132,7 +132,7 @@ class ER_Diagram(FileWriter):
                     fk_string = f"{f_table}:{self.graphviz_name(f_col)}"
                     pk_tuple = collection['dsi_relations']['primary_key'][foreignIndex]
                     pk_string = f"{pk_tuple[0]}:{self.graphviz_name(pk_tuple[1])}"
-                    
+
                     if manual_dot: dot_file.write(f"{pk_string} -> {fk_string}; ")
                     else: dot.edge(pk_string, fk_string)
 

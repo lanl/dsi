@@ -18,7 +18,7 @@ def test_csv_writer():
     a.load_module('plugin', 'TOML1', 'reader', filenames=["examples/test/results.toml"], target_table_prefix = "results")
     a.load_module('plugin', 'Csv_Writer', 'writer', filename = 'physics.csv', table_name = "student__physics")
     a.transload()
-    
+
     assert os.path.exists("physics.csv")
     os.remove("physics.csv")
 
@@ -29,10 +29,10 @@ def test_er_diagram():
     a.load_module('plugin', 'TOML1', 'reader', filenames=["examples/test/results.toml"], target_table_prefix = "results")
     a.load_module('plugin', 'ER_Diagram', 'writer', filename = 'erd_test_output.png')
     a.transload()
-    
+
     er_image = cv2.imread("erd_test_output.png")
     assert er_image is not None #check if image generated at all
-    
+
     pixel_mean = np.mean(er_image)
     os.remove("erd_test_output.png")
     assert pixel_mean != 255 #check if image is all white pixels (no diagram generated)
@@ -45,7 +45,7 @@ def test_table_plot():
 
     plot_image = cv2.imread("student_physics_plot.png")
     assert plot_image is not None #check if image generated at all
-    
+
     pixel_mean = np.mean(plot_image)
     os.remove("student_physics_plot.png")
     assert pixel_mean != 255 #check if image is all white pixels (no diagram generated)
@@ -57,7 +57,7 @@ def test_parquet_writer():
     a.transload()
 
     assert os.path.exists("student_physics_parquet.pq")
-    
+
     a.load_module('plugin', 'Parquet', 'reader', filenames="student_physics_parquet.pq")
     assert "Parquet" in a.active_metadata.keys()
     assert a.active_metadata["Parquet"]["specification"] == ["!amy", "!amy1"]

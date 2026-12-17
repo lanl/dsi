@@ -60,7 +60,7 @@ class Sync:
 
             if not proj_db_found:
                 raise ValueError(f"No database found with name {project_name}. Please input an existing database name.")
-        
+
         self.remote_location = None
         self.local_location = None
 
@@ -72,7 +72,7 @@ class Sync:
             create_bool = self.t.can_create_file_here()
         if create_bool is False:
             raise RuntimeError(f"Cannot open the {project_name} database due to write permissions. Please try elsewhere.")
-    
+
         self.backend_name = self.t.identify_backend(self.full_db_name)
         # Allows an empty database to be created, autoselect SQLite for the user
         if self.backend_name is None:
@@ -141,7 +141,7 @@ class Sync:
 
                     # update remote file paths to use new remote location
                     filesystem_df["file_remote"] = filesystem_df["file_remote"].str.replace(fed_remote, self.remote_location, regex=False)
-                    
+
                     # update remote location in federated table
                     fed_table.at[fed_table.index[0], "remote_location"] = self.remote_location
 
@@ -232,7 +232,7 @@ class Sync:
 
         if self.verbose:
             print(f"] Collection object created with {file_len} entries.")
-                
+
         if self.verbose:
             print("Creating filesystem table")
         with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
@@ -249,7 +249,7 @@ class Sync:
                 self.t.overwrite_table("federated", df)
             else:
                 self.t.load_reader("Dictionary", collection=fed_dict, table_name="federated")        
-            
+
             if self.t.active_metadata:
                 try:
                     self.t.ingest()
@@ -656,7 +656,7 @@ class Sync:
                 with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
                     self.t.load_backend(self.backend_name, filename=self.full_db_name)
             print(" DSI SCP database movement complete.")
-        
+
         elif tool.lower() == "rsync":
             try:
                 host_part, path_part = self.remote_location.split(":", 1)
@@ -697,7 +697,7 @@ class Sync:
             federated_df["remote_location"] = federated_df["remote_location"].str.replace(host_part+":", "", regex=False)
 
             self._overwrite(["federated", "filesystem"], [federated_df, filesystem_df])
-            
+
             # Database movement
             for dbname in db_list:
                 cmd = ["rsync", "-avs", dbname, self.remote_location]
@@ -706,7 +706,7 @@ class Sync:
                     print(*cmd)
                 self.execute_cmd(cmd, "rsync database")
             print(" DSI Rsync database movement complete.")
-        
+
         elif tool.lower() == "conduit":
             # Test Kerberos
             if self.verbose:
@@ -721,7 +721,7 @@ class Sync:
             result = subprocess.run(["module avail conduit"], shell=True, executable=shell, capture_output=True)
             if "conduit/conduit-x86_64" not in str(result.stderr):
                 raise RuntimeError("Conduit not available in this environment")
-            
+
             try:
                 result = subprocess.run(["bash", "-lc", "type conduit"], capture_output=True, text=True)
                 conduit_cmd = str(result.stdout).split()
@@ -945,14 +945,14 @@ class Sync:
         '''
         if not os.path.exists(config_file):
             raise ValueError(f"{config_file} does not exist. Please check the filepath and try again.")
-        
+
         suffix = Path(config_file).suffix.lower()
         # Check if config file is YAML - contains paths to CSV files
         if suffix in [".yaml", ".yml"]:
             try:
                 yaml_path = Path(config_file)
                 config_data = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
-                
+
                 base_path = str(Path(yaml_path).parent)
             except yaml.YAMLError:
                 raise ValueError(f"Invalid YAML file {yaml_path}. Please check the yaml file and try again.")
@@ -966,7 +966,7 @@ class Sync:
             base_path = str(Path(config_file).parent)
         else:
             raise ValueError("Config file must be a YAML or CSV file")
-        
+
         # Create a folder for the databases if it doesn't exist, or use the provided one
         if not workspace_folder:
             _workspace_folder = config_data.get("workspace_folder", "")
@@ -1000,7 +1000,7 @@ class Sync:
         if " " in db_name or "'" in db_name:
             raise ValueError("Input db_name cannot have spaces or single quotes (')")
         db_data = self.t.query(query=f"SELECT * FROM federation WHERE db_name LIKE '%{db_name}%'")
-        
+
         if db_data.empty:
             raise ValueError(f"Could not find a downloaded database named '{db_name}'")
 
@@ -1043,7 +1043,7 @@ class Sync:
 
             if not workspace_folder:
                 workspace_folder = f"_dsi_datasets_folder_{uuid.uuid4().hex[:8]}"
-            
+
             # add unique hash to download data
             workspace_folder = os.path.join(workspace_folder, db_data["folder_hash"])
 

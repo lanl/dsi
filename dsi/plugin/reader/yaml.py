@@ -17,7 +17,7 @@ class YAML(FileReader):
 
         `filenames` : str or list of str
             One standardized YAML file or a list of standardized YAML files to be loaded into DSI.
-        
+
         `table_name`: str
             Name to assign to the loaded YAML data. If not provided, DSI defaults to using "YAML" as the table name.
 
@@ -32,7 +32,7 @@ class YAML(FileReader):
 
         if ruamel is None and yaml_version == "1.2":
             raise RuntimeError("To use YAML version 1.2, first execute requirements.extras.txt")
-        
+
         self.yaml_data = OrderedDict()
         self.table_name = table_name
         self.yaml_version = yaml_version
@@ -52,7 +52,7 @@ class YAML(FileReader):
             case _:
                 raise ValueError(f"Invalid YAML version {self.yaml_version}. Did you only provide major/minor versions (e.g., '1.1')?")
         return return_value
-    
+
     def _safe_load_all(self,data: Any)-> Iterator[Any]:
         match self.yaml_version:
             case "1"|"1.0"|"1.1":
@@ -62,7 +62,7 @@ class YAML(FileReader):
             case _:
                 raise ValueError(f"Invalid YAML version {self.yaml_version}. Did you only provide major/minor versions (e.g., '1.1')?")
         return return_value
-    
+
     def recursive_yaml(self, d, parent_key=""):
         items = {}
         for k, v in d.items():
@@ -74,7 +74,7 @@ class YAML(FileReader):
             else:
                 items[new_key] = v
         return items
-    
+
     def add_rows(self) -> None:
         """
         Parses YAML data for one table and constructs a nested OrderedDict to load into DSI. 
@@ -89,7 +89,7 @@ class YAML(FileReader):
         """
         if self.table_name is None:
             raise ValueError("The base YAML reader requires an input table name")
-        
+
         file_counter = 0
         self.yaml_data = OrderedDict()
         for file in self.yaml_files:
@@ -98,16 +98,16 @@ class YAML(FileReader):
                     yaml_load_data = list(self._safe_load_all(yaml_file))
             except Exception:
                 raise ValueError(f"Error opening YAML file: {file}")
-            
+
             # cannot read in multiple tables per YAML file without multiple input table names
             if len(yaml_load_data) != 1:
                 raise ValueError("The base YAML reader can only read one table per file")
-            
+
             file_dict = self.recursive_yaml(yaml_load_data[0])
             for k, v in file_dict.items():
                 if k not in self.yaml_data.keys():
                     self.yaml_data[k] = [None] * (file_counter)
                 self.yaml_data[k].append(v)
-            
+
             file_counter += 1
         self.set_schema(OrderedDict([(self.table_name, self.yaml_data)]))

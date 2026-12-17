@@ -8,11 +8,11 @@ from collections import OrderedDict
 # HPSS backend class
 class HPSS(Filesystem):
     read_only = False
-    
+
     def __init__(self, hpss_files, **kwargs):
         """
         Initializes an HPSS backend
-        
+
         `hpss_files`: list with hpss file paths
 
         """
@@ -34,7 +34,7 @@ class HPSS(Filesystem):
         if returncode != 0:
             print(stderr)
             return None
-        
+
         hash = self.parse_hpss_hash(stdout, stderr)
         return hash
 
@@ -57,7 +57,7 @@ class HPSS(Filesystem):
         if returncode == 0:
             self.create_hpss_hash(file_to_put)
             return True
-        
+
         return False
 
     def get(self, hpss_file, tmp_dir) -> bool:
@@ -76,12 +76,12 @@ class HPSS(Filesystem):
             os.chdir(cwd)
         except Exception:
             print("Error changing to dir: %s" % cwd)
-            
+
         if returncode == 0:
             return True
 
         return False
-   
+
     def parse_hpss_hash(self, stdout, stderr) -> str:
         """
         Parses the result of an HPSS hash command
@@ -100,27 +100,27 @@ class HPSS(Filesystem):
             if len(matches.groups()) == 3:
                 hash = matches.group(1)
                 break
-                
+
         return hash
-    
+
     def run_hsi(self, subcmd, arg_list):
         """
         Runs hsi with the supplied subcmd and arguments
         """
         command = ["hsi", subcmd]
         command += arg_list
-        
+
         stdout = ""
         stderr = ""
         returncode = -1
         try:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='latin-1')
-            
+
             stdout, stderr = process.communicate()
             returncode = process.communicate()
         except FileNotFoundError as e:
             print("Error running hsi: %s" % e)
-            
+
         return stdout, stderr, returncode
 
     def validate_connection(self):

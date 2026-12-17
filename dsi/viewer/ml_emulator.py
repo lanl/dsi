@@ -150,18 +150,18 @@ if run:
             elif model_name == "Ridge Regression" and pred_type == "Regression": # NO CLASSIFICATION 
                 param_grid = {'alpha': [0.001, 0.01, 0.1, 1, 10, 100], 'fit_intercept': [True, False]}
                 grid = GridSearchCV(Ridge(), param_grid, scoring='neg_mean_squared_error', cv=5) #scoring = r2 or neg mse??
-            
+
             elif model_name == "Lasso Regression" and pred_type == "Regression": # NO CLASSIFICATION 
                 param_grid = {'alpha': [0.001, 0.01, 0.1, 1, 10],  'fit_intercept': [True, False], 'max_iter': [1000, 5000, 10000]}
                 grid = GridSearchCV(Lasso(), param_grid, scoring='neg_mean_squared_error', cv=5) #scoring = r2 or neg mse??
-            
+
             elif model_name == "ElasticNet" and pred_type == "Regression": # NO CLASSIFICATION 
                 param_grid = {'alpha': [0.001, 0.01, 0.1, 1, 10], 'l1_ratio': [0.1, 0.3, 0.5, 0.7, 0.9], 'fit_intercept': [True, False]}
                 grid = GridSearchCV(ElasticNet(), param_grid, scoring='neg_mean_squared_error', cv=5) #scoring = r2 or neg mse??
-            
+
             if grid is None:
                 raise RuntimeError(f"Wrong selection of model: {model_name} with {pred_type} prediction")
-            
+
             grid.fit(x_train, y_train)
             y_pred = grid.predict(x_test)
 
@@ -176,19 +176,19 @@ if run:
                 if "RMSE" in metrics:  row["RMSE"] = root_mean_squared_error(y_test, y_pred)
                 if "MAE" in metrics:  row["MAE"] = mean_absolute_error(y_test, y_pred)
                 if "R²" in metrics:  row["R²"] = r2_score(y_test, y_pred)
-            
+
             row["Optimal Hyperparameters"] = grid.best_params_
             results.append(row)
 
     st.success(f"Finished in {time.time() - start_time:.1f}s")
-    
+
     output_df = pd.DataFrame(results)
     st.dataframe(output_df, hide_index = True)
 
     st.subheader("Model Plots")
     plots_per_row = 3
     rows = (len(metrics) + plots_per_row - 1) // plots_per_row
-    
+
     idx = 0
     for _ in range(rows):
         cols = st.columns(plots_per_row)

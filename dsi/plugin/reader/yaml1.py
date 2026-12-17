@@ -89,7 +89,7 @@ class YAML1(FileReader):
                         if len(value) < max_length:
                             self.yaml_data[tableName][key] = value + [None] * (max_length - len(value)) # Padding old unused cols from below
             file_counter += 1
-        
+
         if len(self.yaml_data["dsi_units"]) == 0:
             del self.yaml_data["dsi_units"]
         else:

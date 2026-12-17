@@ -39,17 +39,17 @@ class SqlAlchemy(Filesystem):
 
     def process_artifacts(self, **kwargs):
         pass
-    
+
     def get_table(self, table_name, **kwargs):
         pass
 
     def get_schema(self):
         pass
-    
+
     ## DEPRECATING SOON
     def find(self, query_object, **kwargs):
         pass
-    
+
     ## DEPRECATING SOON
     def find_table(self, query_object, **kwargs):
         pass
@@ -57,7 +57,7 @@ class SqlAlchemy(Filesystem):
     ## DEPRECATING SOON
     def find_column(self, query_object, **kwargs):
         pass
-    
+
     def find_cell(self, query_object, **kwargs):
         pass
 

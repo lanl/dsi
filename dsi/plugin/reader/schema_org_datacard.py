@@ -40,7 +40,7 @@ class Schema_Org_Datacard(FileReader):
             for filename in self.datacard_files:
                 with open(filename, 'r') as schema_file:
                     data = json.load(schema_file)
-                    
+
                 field_names = []
                 for element, val in data.items():
                     if element == "@type" and val.lower() == "dataset":

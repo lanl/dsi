@@ -77,7 +77,7 @@ def parse_df_limit_bytes(path: str) -> int | None:
         return blocks_1k * 1024
     except Exception:
         return None
-    
+
 def du_depth1_with_total_bytes(path: str) -> Tuple[int | None, Dict[str, int]]:
     base = Path(path).resolve()
     breakdown: Dict[str, int] = {}
@@ -93,7 +93,7 @@ def du_depth1_with_total_bytes(path: str) -> Tuple[int | None, Dict[str, int]]:
 
         if total_bytes is None:
             return None, {}
-    
+
         # Getting top-level directories
         out2, _, rc2 = run_cmd(["du", "-b", "--max-depth=1", path], top_path=path)
         if rc2 == 0 and out2:
@@ -145,7 +145,7 @@ def du_depth1_with_total_bytes(path: str) -> Tuple[int | None, Dict[str, int]]:
         total_bytes = total_kib * 1024
     except Exception:
         return None, {}
-    
+
     # Getting top-level directories
     out2, _, rc2 = run_cmd(["du", "-k", "-d", "1", path], top_path=path)
     if rc2 == 0 and out2:
