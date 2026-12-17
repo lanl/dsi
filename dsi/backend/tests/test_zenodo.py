@@ -770,6 +770,74 @@ def test_zenodo_find_cell(keyword_backend):
     index = match.c_name.index("dataset_id")
     assert match.value[index] == "16537543"
 
+def test_zenodo_find_cell_matches_numeric_string(empty_backend):
+    empty_backend._cache["datasets"] = OrderedDict({
+        "dataset_id": ["alpha", "beta"],
+        "resource_count": [2, 7],
+    })
+
+    matches = empty_backend.find_cell("2")
+
+    assert len(matches) == 1
+
+    match = matches[0]
+
+    assert match.t_name == "datasets"
+    assert match.row_num == 1
+    assert match.type == "row"
+    assert match.value == ["alpha", 2]
+
+
+def test_zenodo_find_cell_matches_numeric_substring(empty_backend):
+    empty_backend._cache["resources"] = OrderedDict({
+        "name": ["first.csv", "second.csv"],
+        "size": [2500, 7000],
+    })
+
+    matches = empty_backend.find_cell("25")
+
+    assert len(matches) == 1
+    assert matches[0].row_num == 1
+    assert matches[0].value == ["first.csv", 2500]
+
+
+def test_zenodo_find_cell_matches_boolean_string(empty_backend):
+    empty_backend._cache["resources"] = OrderedDict({
+        "name": ["first.csv", "second.csv"],
+        "url_valid": [True, False],
+    })
+
+    matches = empty_backend.find_cell("true")
+
+    assert len(matches) == 1
+    assert matches[0].row_num == 1
+    assert matches[0].value == ["first.csv", True]
+
+
+def test_zenodo_find_cell_does_not_duplicate_rows(empty_backend):
+    empty_backend._cache["datasets"] = OrderedDict({
+        "dataset_id": ["record2", "record7"],
+        "resource_count": [2, 7],
+    })
+
+    matches = empty_backend.find_cell("2")
+
+    assert len(matches) == 1
+    assert matches[0].row_num == 1
+
+
+def test_zenodo_find_cell_preserves_missing_values(empty_backend):
+    empty_backend._cache["datasets"] = OrderedDict({
+        "title": [None, "Climate data"],
+    })
+
+    assert empty_backend.find_cell("none") == []
+
+
+def test_zenodo_find_cell_rejects_non_string_input(empty_backend):
+    assert empty_backend.find_cell(2) == []
+    assert empty_backend.find_cell(None) == []
+
 def test_zenodo_string_query_returns_rows(keyword_backend):
     matches = keyword_backend.query_artifacts("16537543")
 
@@ -800,8 +868,8 @@ def test_zenodo_string_query_returns_rows(keyword_backend):
         ("size", "> 1000", [1, 3]),
         ("format", "= csv", [1, 3]),
         ("title", "= nonexistent", []),
-        ("dataset_id", "= 16537543", [1, 1, 2]),
-        ("dataset_id", "= '16537543'", [1, 1, 2]),
+        ("dataset_id", "= 16537543", [1]),
+        ("dataset_id", "= '16537543'", [1]),
         ("missing_column", "= anything", []),
     ],
 )
@@ -847,6 +915,191 @@ def test_zenodo_invalid_relation(loaded_backend, relation):
     with pytest.raises(ValueError):
         loaded_backend.find_relation("resource_count", relation)
 
+
+@pytest.mark.parametrize(
+    "column, relation",
+    [
+        ("dataset_id", "= 16537543"),
+        ("raw_metadata", "~~ 16537543"),
+    ],
+)
+def test_zenodo_shared_columns_prefer_datasets(
+    loaded_backend,
+    column,
+    relation,
+):
+    matches = loaded_backend.find_relation(
+        column,
+        relation,
+    )
+
+    assert matches
+
+    assert all(
+        match.t_name == "datasets"
+        for match in matches
+    )
+
+
+@pytest.mark.parametrize(
+    "column, relation",
+    [
+        ("source_repository", "= Zenodo"),
+        ("resource_type", "= dataset"),
+    ],
+)
+def test_zenodo_ambiguous_column_returns_empty(
+    loaded_backend,
+    capsys,
+    column,
+    relation,
+):
+    matches = loaded_backend.find_relation(
+        column,
+        relation,
+    )
+
+    captured = capsys.readouterr()
+
+    assert matches == []
+    assert "WARNING" in captured.out
+    assert column in captured.out
+    assert "multiple tables" in captured.out
+
+
+def test_zenodo_shared_column_with_only_resources(
+    empty_backend,
+):
+    empty_backend._cache["resources"] = OrderedDict({
+        "dataset_id": ["16537543", "16537544"],
+        "name": ["first.csv", "second.csv"],
+    })
+
+    matches = empty_backend.find_relation(
+        "dataset_id",
+        "= 16537543",
+    )
+
+    assert len(matches) == 1
+    assert matches[0].t_name == "resources"
+    assert matches[0].row_num == 1
+
+
+def test_zenodo_unique_column_returns_one_table(
+    loaded_backend,
+):
+    matches = loaded_backend.find_relation(
+        "format",
+        "= csv",
+    )
+
+    assert matches
+
+    assert all(
+        match.t_name == "resources"
+        for match in matches
+    )
+
+
+def test_zenodo_process_artifacts_returns_copy(
+    loaded_backend,
+):
+    original_title = (
+        loaded_backend._cache["datasets"]["title"][0]
+    )
+
+    copied_tables = loaded_backend.process_artifacts()
+
+    assert copied_tables == loaded_backend._cache
+    assert copied_tables is not loaded_backend._cache
+
+    copied_tables["datasets"]["title"][0] = (
+        "Modified title"
+    )
+
+    assert (
+        loaded_backend._cache["datasets"]["title"][0]
+        == original_title
+    )
+
+
+def test_zenodo_process_artifacts_copies_nested_values(
+    empty_backend,
+):
+    empty_backend._cache["datasets"] = OrderedDict({
+        "raw_metadata": [
+            {"keywords": ["climate"]}
+        ],
+    })
+
+    copied_tables = empty_backend.process_artifacts()
+
+    copied_tables["datasets"]["raw_metadata"][0][
+        "keywords"
+    ].append("modified")
+
+    assert (
+        empty_backend._cache["datasets"]["raw_metadata"][0]
+        == {"keywords": ["climate"]}
+    )
+
+
+def test_zenodo_get_table_dict_returns_copy(
+    loaded_backend,
+):
+    original_title = (
+        loaded_backend._cache["datasets"]["title"][0]
+    )
+
+    table = loaded_backend.get_table(
+        "datasets",
+        dict_return=True,
+    )
+
+    table["title"][0] = "Modified title"
+
+    assert (
+        loaded_backend._cache["datasets"]["title"][0]
+        == original_title
+    )
+
+
+def test_zenodo_get_table_dataframe_returns_copy(
+    loaded_backend,
+):
+    original_title = (
+        loaded_backend._cache["datasets"]["title"][0]
+    )
+
+    dataframe = loaded_backend.get_table("datasets")
+
+    dataframe.loc[0, "title"] = "Modified title"
+
+    assert (
+        loaded_backend._cache["datasets"]["title"][0]
+        == original_title
+    )
+
+
+def test_zenodo_get_table_copies_nested_values(
+    empty_backend,
+):
+    empty_backend._cache["datasets"] = OrderedDict({
+        "raw_metadata": [
+            {"keywords": ["climate"]}
+        ],
+    })
+
+    dataframe = empty_backend.get_table("datasets")
+
+    dataframe.at[0, "raw_metadata"][
+        "keywords"
+    ].append("modified")
+
+    assert (
+        empty_backend._cache["datasets"]["raw_metadata"][0]
+        == {"keywords": ["climate"]}
+    )
 
 # =============================================================================
 # 9) URL Validation

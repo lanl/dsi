@@ -62,7 +62,7 @@ import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-
+from copy import deepcopy
 from dsi.backend.webserver import Webserver
 
 
@@ -335,9 +335,13 @@ class Zenodo(Webserver):
 
 
     def get_table(self, table_name, dict_return=False, **kwargs):
-        """Return a cached table as a DataFrame or OrderedDict."""
+        """Return an independent copy of a cached table.
+
+        Returns a pandas DataFrame by default or an OrderedDict
+        when dict_return=True.
+        """
         table_name = self._resolve_table_name(table_name)
-        table = self._cache[table_name]
+        table = deepcopy(self._cache[table_name])
 
         if dict_return:
             return table
@@ -346,8 +350,8 @@ class Zenodo(Webserver):
 
 
     def process_artifacts(self, **kwargs):
-        """Return cached tables for DSI writers and processing."""
-        return self._cache
+        """Return an independent copy of all cached tables."""
+        return deepcopy(self._cache)
 
 
     def get_schema(self):
@@ -462,11 +466,32 @@ class Zenodo(Webserver):
             Examples:
 
                 "climate"
+                "2"
                 "resource_count >= 2"
                 "dataset_id = 16537543"
                 "format = csv"
                 "title ~~ climate"
                 "size (100, 900)"
+
+            Plain string queries perform case-insensitive substring
+            matching against string representations of all
+            non-missing cached cell values, including numeric
+            and Boolean values.
+
+            Each matching row is returned once per table.
+            Returned values retain their original data types.
+
+            Relational queries return matching rows from only
+            one cached table.
+
+            If dataset_id or raw_metadata is present in both
+            datasets and resources, the datasets table is preferred.
+
+            If the specified column exists in only one cached
+            table, that table is searched.
+
+            For other columns present in multiple cached tables,
+            a warning is printed and an empty list is returned.
 
             Supported relational operators:
 
@@ -493,10 +518,18 @@ class Zenodo(Webserver):
             Repeated dictionary queries replace the corresponding
             cached table while preserving other cached tables.
 
+            get_table() and process_artifacts() return independent
+            copies of cached data.
+
+            Modifying these returned objects does not modify
+            the backend's internal cache.
+
             Other operations
             ----------------
             list()              List cached tables.
-            get_table()         Retrieve a cached table.
+            num_tables()        Print and return the table count.
+            get_table()         Retrieve a copy of a cached table.
+            process_artifacts() Return a copy of all cached tables.
             display()           Preview a cached table.
             summary()           Summarize cached tables.
             validate_urls()     Revalidate cached resource URLs.
@@ -588,25 +621,22 @@ class Zenodo(Webserver):
 
 
     def find_cell(self, query_object, **kwargs):
-        """Search cached tables and return matching rows.
+        """Search all cached columns using string comparisons.
 
-        Returns a list of DSI ValueObjects with one-indexed
-        row numbers. Each matching row is returned once.
+        Returns complete matching rows as DSI ValueObjects with
+        one-indexed row numbers. Each matching row is returned once.
+
+        Comparisons are case-insensitive and include string
+        representations of non-string cell values.
         """
-        if query_object is None:
+        if not isinstance(query_object, str):
             return []
 
-        if isinstance(query_object, str) and not query_object.strip():
+        if not query_object.strip():
             return []
 
         matches = []
-        is_str_query = isinstance(query_object, str)
-
-        query_lower = (
-            query_object.lower()
-            if is_str_query
-            else None
-        )
+        query_lower = query_object.lower()
 
         for table_name, table_data in self._cache.items():
             df = pd.DataFrame(table_data)
@@ -614,114 +644,167 @@ class Zenodo(Webserver):
             if df.empty:
                 continue
 
-            for row_idx, row_data in df.iterrows():
-                for col in df.columns:
-                    cell = row_data[col]
+            string_df = df.astype(str)
 
-                    if pd.api.types.is_scalar(cell) and pd.isna(cell):
-                        continue
+            matching_rows = (
+                string_df.apply(
+                    lambda column: column.str.lower().str.contains(
+                        query_lower,
+                        regex=False,
+                        na=False,
+                    )
+                )
+                & df.notna()
+            ).any(axis=1)
 
-                    if is_str_query:
-                        matched = query_lower in str(cell).lower()
-                    else:
-                        try:
-                            matched = bool(cell == query_object)
-                        except (TypeError, ValueError):
-                            matched = False
+            for row_idx, row_data in df.loc[matching_rows].iterrows():
+                val = self.ValueObject()
+                val.t_name = table_name
+                val.c_name = list(df.columns)
+                val.row_num = int(row_idx) + 1
+                val.value = row_data.tolist()
+                val.type = "row"
 
-                    if not matched:
-                        continue
-
-                    val = self.ValueObject()
-                    val.t_name = table_name
-                    val.c_name = list(df.columns)
-                    val.row_num = int(row_idx) + 1
-                    val.value = row_data.tolist()
-                    val.type = "row"
-
-                    matches.append(val)
-                    break
+                matches.append(val)
 
         return matches
 
 
     def find_relation(self, column_name, relation, **kwargs):
-        """Filter cached tables and return one-indexed DSI ValueObjects."""
-        if not isinstance(column_name, str) or not isinstance(relation, str):
-            raise TypeError("Column name and relation must be strings.")
+        """Filter one cached table and return one-indexed ValueObjects.
+
+        If a column occurs in multiple cached tables, dataset_id
+        and raw_metadata prefer the datasets table.
+
+        Other ambiguous columns produce a warning and return
+        an empty list.
+        """
+        if not isinstance(column_name, str) or not isinstance(
+            relation, str
+        ):
+            raise TypeError(
+                "Column name and relation must be strings."
+            )
 
         column_name = column_name.strip()
+
         if not column_name:
             raise ValueError("Column name cannot be empty.")
 
         operator, target = self._parse_relation(relation)
-        matches = []
 
-        for table_name, table_data in self._cache.items():
-            df = pd.DataFrame(table_data)
+        matching_tables = [
+            table_name
+            for table_name, table_data in self._cache.items()
+            if column_name in table_data
+        ]
 
-            if df.empty or column_name not in df.columns:
-                continue
+        if not matching_tables:
+            return []
 
-            series = df[column_name]
-            valid = series.notna()
+        if len(matching_tables) > 1:
+            preferred_tables = {
+                "dataset_id": "datasets",
+                "raw_metadata": "datasets",
+            }
 
-            if operator in {">", "<", ">=", "<=", "range"}:
-                numeric = pd.to_numeric(series, errors="coerce")
+            preferred_table = preferred_tables.get(column_name)
 
-            if operator == ">":
-                mask = numeric > target
-
-            elif operator == "<":
-                mask = numeric < target
-
-            elif operator == ">=":
-                mask = numeric >= target
-
-            elif operator == "<=":
-                mask = numeric <= target
-
-            elif operator in {"==", "!="}:
-                if (
-                    pd.api.types.is_numeric_dtype(series)
-                    and not pd.api.types.is_bool_dtype(series)
-                ):
-                    try:
-                        equal = series == self._parse_value(
-                            target, numeric=True
-                        )
-                    except ValueError:
-                        equal = pd.Series(False, index=series.index)
-                else:
-                    equal = (
-                        series.astype(str).str.casefold()
-                        == target.casefold()
-                    )
-
-                mask = equal if operator == "==" else ~equal
-
-            elif operator == "contains":
-                mask = series.astype(str).str.contains(
-                    target, case=False, regex=False, na=False
-                )
-
-            elif operator == "range":
-                lower, upper = target
-                mask = (numeric >= lower) & (numeric <= upper)
+            if preferred_table in matching_tables:
+                table_name = preferred_table
 
             else:
-                raise ValueError(
-                    f"Unsupported relational operator: {operator}"
+                print(
+                    f"WARNING: Column '{column_name}' exists in "
+                    f"multiple tables: {', '.join(matching_tables)}. "
+                    "Relational queries require a single matching table."
+                )
+                return []
+
+        else:
+            table_name = matching_tables[0]
+
+        df = pd.DataFrame(self._cache[table_name])
+
+        if df.empty:
+            return []
+
+        series = df[column_name]
+        valid = series.notna()
+
+        if operator in {">", "<", ">=", "<=", "range"}:
+            numeric = pd.to_numeric(series, errors="coerce")
+
+        if operator == ">":
+            mask = numeric > target
+
+        elif operator == "<":
+            mask = numeric < target
+
+        elif operator == ">=":
+            mask = numeric >= target
+
+        elif operator == "<=":
+            mask = numeric <= target
+
+        elif operator in {"==", "!="}:
+            if (
+                pd.api.types.is_numeric_dtype(series)
+                and not pd.api.types.is_bool_dtype(series)
+            ):
+                try:
+                    equal = series == self._parse_value(
+                        target,
+                        numeric=True,
+                    )
+                except ValueError:
+                    equal = pd.Series(
+                        False,
+                        index=series.index,
+                    )
+
+            else:
+                equal = (
+                    series.astype(str).str.casefold()
+                    == target.casefold()
                 )
 
-            for index, row in df.loc[(valid & mask).fillna(False)].iterrows():
-                match = self.ValueObject()
-                match.t_name = table_name
-                match.c_name = list(df.columns)
-                match.row_num = int(index) + 1
-                match.value = row.tolist()
-                match.type = "relation"
-                matches.append(match)
+            mask = equal if operator == "==" else ~equal
+
+        elif operator == "contains":
+            mask = series.astype(str).str.contains(
+                target,
+                case=False,
+                regex=False,
+                na=False,
+            )
+
+        elif operator == "range":
+            lower, upper = target
+
+            mask = (
+                (numeric >= lower)
+                & (numeric <= upper)
+            )
+
+        else:
+            raise ValueError(
+                f"Unsupported relational operator: {operator}"
+            )
+
+        matches = []
+
+        for index, row in df.loc[
+            (valid & mask).fillna(False)
+        ].iterrows():
+            match = self.ValueObject()
+            match.t_name = table_name
+            match.c_name = list(df.columns)
+            match.row_num = int(index) + 1
+            match.value = row.tolist()
+            match.type = "relation"
+
+            matches.append(match)
 
         return matches
 
