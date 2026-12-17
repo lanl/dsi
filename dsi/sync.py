@@ -2,6 +2,7 @@ import os
 import csv
 import tarfile
 import subprocess
+import tempfile
 import uuid
 import yaml
 import time
@@ -10,10 +11,11 @@ import shutil
 import pandas as pd
 from pathlib import Path, PurePosixPath
 from typing import Iterator
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, contextmanager
 from collections import OrderedDict
 from urllib.parse import urlparse
 import posixpath
+import shlex
 
 from dsi.core import Terminal
 from dsi.utils.federated.federate_datasets import federate_datasets, pull_data
@@ -78,16 +80,24 @@ class Sync:
             print("Auto-selecting sqlite backend.")
             self.backend_name = "Sqlite"
 
-        fnull = open(os.devnull, 'w')
-        with redirect_stdout(fnull):
-            self.t.load_module('backend', self.backend_name, 'back-write', filename=self.full_db_name)
+        with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
+            self.t.load_backend(self.backend_name, filename=self.full_db_name)
 
         # Actually create a database and add a placeholder table
-        if not self.t.valid_backend(self.t.loaded_backends[0]):
+        if not self.t.valid_backend(self.t.loaded_backend):
             #raise RuntimeError(f"{project_name} database must have metadata in it before trying to call DSI move functions.")
-            with redirect_stdout(fnull):
-                self.t.load_module('plugin', "Dictionary", "reader", collection={'location_type': ""}, table_name="federation")
-                self.t.artifact_handler(interaction_type='ingest')
+            with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
+                self.t.load_reader("Dictionary", collection={'location_type': ""}, table_name="federation")
+                self.t.ingest()
+                self.t.active_metadata = OrderedDict()
+
+
+    def _overwrite(self, names, dfs):
+        self.t.dsi_tables.remove("filesystem")
+        try:
+            self.t.overwrite_table(names, dfs)
+        finally:
+            self.t.dsi_tables.append("filesystem")
 
 
     def index(self, local_loc, remote_loc):
@@ -108,30 +118,34 @@ class Sync:
         if self.verbose:
             print("loc: " + local_loc + " rem: " + remote_loc)
 
+        self.edited_files = {}
+        self.unique_dirs = []
+
+        curr_fs_table = pd.DataFrame()
         table_list = self.t.list(True)
         if "federated" in table_list and "filesystem" in table_list:
             filesystem_df = self.t.get_table("filesystem")
+            fed_table = self.t.get_table("federated")
+            fed_local, fed_remote = fed_table.iloc[0].tolist()
+            new_remote = posixpath.join(remote_loc, self.project_name) + "/"
+            same_remote = fed_remote in (new_remote, new_remote.split(":", 1)[-1])
             # only skip reindexing if data not moved yet
             if "file_abs" in filesystem_df.columns.tolist():
-                fed_table = self.t.get_table("federated")
-                fed_remote, fed_local = fed_table.loc[0, ["remote_location", "local_location"]]
                 if fed_local == local_loc:
-                    self.remote_location = posixpath.join(remote_loc, self.project_name) + "/"
+                    self.remote_location = new_remote
                     self.local_location = local_loc
-                    if fed_remote == remote_loc:
+                    if same_remote:
                         if self.verbose:
                             print("DSI Index complete!\n")
                         return
-                    
+
                     # update remote file paths to use new remote location
                     filesystem_df["file_remote"] = filesystem_df["file_remote"].str.replace(fed_remote, self.remote_location, regex=False)
                     
                     # update remote location in federated table
                     fed_table.at[fed_table.index[0], "remote_location"] = self.remote_location
 
-                    self.t.dsi_tables.remove("filesystem")
-                    self.t.overwrite_table(["federated", "filesystem"], [fed_table, filesystem_df])
-                    self.t.dsi_tables.append("filesystem")
+                    self._overwrite(["federated", "filesystem"], [fed_table, filesystem_df])
 
                     if self.verbose:
                         print("DSI Index complete!\n")
@@ -140,10 +154,12 @@ class Sync:
                 if self.skip_index:
                     # adding fake file_abs col so it goes through actual skip dircrawl check above
                     filesystem_df["file_abs"] = None
-                    self.t.dsi_tables.remove("filesystem")
-                    self.t.overwrite_table("filesystem", filesystem_df)
-                    self.t.dsi_tables.append("filesystem")
+                    self._overwrite("filesystem", filesystem_df)
                     return self.index(local_loc, remote_loc)
+                else:
+                    if fed_local == local_loc and same_remote:
+                        curr_fs_table = filesystem_df
+
 
         # Data Crawl and gather metadata of local location
         file_list = self.dircrawl2(local_loc, self.verbose)
@@ -210,6 +226,17 @@ class Sync:
             st_dict['uuid'].append(self.gen_uuid(st))
             st_dict['file_remote'].append(rfilepath.replace("\\", "/"))
             st_list.append(st)
+
+            if not curr_fs_table.empty:
+                matches = curr_fs_table.loc[curr_fs_table["file_origin"] == rel_file, "modified_time"]
+                if matches.empty or matches.iloc[0] != st.st_mtime:
+                    remote_rel = rel_file if self.no_parent else parent_rel_file.as_posix()
+                    self.edited_files[file] = remote_rel
+
+                    d = posixpath.dirname(rfilepath)
+                    if d not in self.unique_dirs:
+                        self.unique_dirs.append(d)
+
             if self.verbose:
                 progress = int(len(st_list) / file_len * 100)
                 # Print progress bar every 2%
@@ -222,15 +249,12 @@ class Sync:
                 
         if self.verbose:
             print("Creating filesystem table")
-        fnull = open(os.devnull, 'w')
-        with redirect_stdout(fnull):
+        with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
             if "filesystem" in table_list:
                 new_fs_df = pd.DataFrame(st_dict)
-                self.t.dsi_tables.remove("filesystem")
-                self.t.overwrite_table("filesystem", new_fs_df)
-                self.t.dsi_tables.append("filesystem")
+                self._overwrite("filesystem", new_fs_df)
             else:
-                self.t.load_module('plugin', "Dictionary", "reader", collection=st_dict, table_name="filesystem")
+                self.t.load_reader("Dictionary", collection=st_dict, table_name="filesystem")
 
             # creating federated table -- 2 columns: local location and remote location
             fed_dict = {"local_location": [self.local_location], "remote_location": [self.remote_location]}
@@ -238,9 +262,13 @@ class Sync:
                 df = pd.DataFrame(fed_dict)
                 self.t.overwrite_table("federated", df)
             else:
-                self.t.load_module('plugin', "Dictionary", "reader", collection=fed_dict, table_name="federated")              
+                self.t.load_reader("Dictionary", collection=fed_dict, table_name="federated")        
             
-            self.t.artifact_handler(interaction_type='ingest')
+            if self.t.active_metadata:
+                try:
+                    self.t.ingest()
+                finally:
+                    self.t.active_metadata = OrderedDict()
 
         if self.verbose:
             print("DSI Index complete!\n")
@@ -281,16 +309,15 @@ class Sync:
                 print("trying db: ", f)
             assert os.path.exists(f)
 
-            fnull = open(os.devnull, 'w')
-            with redirect_stdout(fnull):
-                t.load_module('backend','Sqlite','back-read', filename=f)
+            with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
+                t.load_backend('Sqlite', filename=f)
         except Exception:
             print(f"Database {f} not found")
             raise
 
         got_uuid = False
         try:
-            rows = t.artifact_handler(interaction_type='query', query = f"select uuid from {dsi_table_name};")
+            rows = t.query(query=f"select uuid from {dsi_table_name};")
             if len(rows.columns) == 0:
                 print(f"uuid column not found in {dsi_table_name}")
             else:
@@ -299,19 +326,16 @@ class Sync:
             print(f"uuid column not found in {dsi_table_name}")
 
         if not got_uuid:
+            t.close()
             return None
 
-        rows = t.artifact_handler(interaction_type='query', query=f"select * from {dsi_table_name};", dict_return=True)
-        t.unload_module('backend', 'Sqlite', 'back-read')
-
         # GUFI Query
-        # with redirect_stdout(fnull):
-        t.load_module('backend', 'Gufi', 'back-read', gufi_prefix=gufi_prefix, gufi_index=gufi_index, dsi_table_name=f"{dsi_table_name}", 
-                      dsi_columns=dsi_columns, gufi_columns=gufi_columns, collection_name=collection_name,
-                      dsi_db=f)
-        metadata = t.artifact_handler(interaction_type='query', query=custom_query)
-        t.unload_module('backend', 'Gufi', 'back-read')
-        t.close()
+        try:
+            t.load_backend('Gufi', gufi_prefix=gufi_prefix, gufi_index=gufi_index, dsi_table_name=f"{dsi_table_name}", 
+                        dsi_columns=dsi_columns, gufi_columns=gufi_columns, collection_name=collection_name, dsi_db=f)
+            metadata = t.query(query=custom_query)
+        finally:
+            t.close()
 
         return metadata
 
@@ -363,8 +387,50 @@ class Sync:
             print("Warning:", str(e))
 
 
-    def move(self, tool="copy"):
-        self.copy(tool)
+    def _remove_staging(self, staging):
+        shutil.rmtree(staging, ignore_errors=True)
+        if os.path.exists(staging):
+            print(f" WARNING: could not fully delete staged files at {staging}. Delete it manually.")
+
+
+    def _stage_edited_files(self, dir=None):
+        """
+        Hard-links (or copies) edited files into a new temp folder, laid out the same way they are
+        under remote_location. Returns (staging_folder, top_level_entries). Caller must delete the folder.
+        """
+        local = self.local_location.removesuffix("/")
+        base = local if self.no_parent else str(Path(local).parent)
+        staging = tempfile.mkdtemp(prefix=".dsi_stage_", dir=dir)
+        try:
+            for full, rel in self.edited_files.items():
+                dest = os.path.join(staging, rel)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                try:
+                    os.link(full, dest)
+                except OSError:
+                    shutil.copy2(full, dest)
+            for root, dirs, _ in os.walk(staging):
+                for d in dirs:
+                    staged_dir = os.path.join(root, d)
+                    shutil.copystat(os.path.join(base, os.path.relpath(staged_dir, staging)), staged_dir)
+        except Exception:
+            self._remove_staging(staging)
+            raise
+        return staging, [os.path.join(staging, entry) for entry in os.listdir(staging)]
+
+
+    @contextmanager
+    def _staged_edited_files(self, dir=None):
+        """Same as _stage_edited_files, but always deletes the folder afterwards (scp/pscp)."""
+        staging, sources = self._stage_edited_files(dir)
+        try:
+            yield sources
+        finally:
+            self._remove_staging(staging)
+
+
+    def move(self, tool="copy", **kwargs):
+        self.copy(tool, **kwargs)
 
 
     def copy(self, tool="copy", **kwargs):
@@ -378,24 +444,23 @@ class Sync:
         db_list = [self.full_db_name]
         db_list.extend(self.add_dbs)
 
-        fnull = open(os.devnull, 'w')
-        with redirect_stdout(fnull):
+        with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
             filesystem_df = self.t.get_table("filesystem")
         if filesystem_df.empty:
             print(" filesystem table not found. Must run Index first.")
             print(" Data copy failed.")
             return
-        
+
         file_list = filesystem_df["file_abs"].tolist()
         rfile_list = filesystem_df["file_remote"].tolist()
 
         if tool.lower() not in ["copy", "scp", "rsync", "putty", "conduit", "pfcp"]:
             raise RuntimeError(f"Copy tool '{tool}' not supported")
-        
+
         # Test remote location validity and try creating folders
         # TODO: iterate through remote/server list here, for now:
+        remote_list = [self.remote_location] + self.unique_dirs
         if tool.lower() not in ["scp", "rsync", "putty"]: # Exclude scp and rsync since they create folders differently
-            remote_list = [self.remote_location]
             for remote in remote_list:
                 if self.verbose:
                     print(f"Testing access to '{remote}' directory.")
@@ -408,18 +473,21 @@ class Sync:
                         print(f"The directory '{remote}' has been created remotely.")
                 except Exception as err:
                     if "input/output error" in str(err).lower():
-                        ls_result = subprocess.run(["ls", remote], stdout=subprocess.PIPE, stderr=subprocess.PIPE, 
-                                                   text=True, encoding='latin-1')
+                        ls_result = subprocess.run(["ls", remote], capture_output=True, text=True, encoding='latin-1')
                         if ls_result.returncode != 0 and "stale file handle" in ls_result.stderr.lower():
                             raise RuntimeError(f"Stale filesystem mount detected, cannot copy data to {remote}")
                         else:
                             raise RuntimeError(f"Input/Output error detected: {err}")
                     raise RuntimeError(f"Error creating remote directory: {err}")
-        
+
         # TODO: have movement service handle type without user input (cp,scp,rsync,conduit,pfcp,ftp,etc.)
         if tool.lower() == "copy":
             if all(x is None for x in file_list):
                 file_list = [str(Path(self.local_location) / s) for s in filesystem_df["file_origin"]]
+            if self.edited_files:
+                remote_by_local = dict(zip(file_list, rfile_list))
+                rfile_list = [remote_by_local[f] for f in self.edited_files]
+                file_list = self.edited_files
             for file, file_remote in zip(file_list, rfile_list):
                 abspath = os.path.dirname(os.path.abspath(file_remote))
                 if not os.path.exists(abspath):
@@ -437,9 +505,7 @@ class Sync:
 
             # delete temp columns from filesystem table
             filesystem_df = filesystem_df.drop(columns=["file_abs"], errors="ignore")
-            self.t.dsi_tables.remove("filesystem")
-            self.t.overwrite_table("filesystem", filesystem_df)
-            self.t.dsi_tables.append("filesystem")
+            self._overwrite("filesystem", filesystem_df)
 
             # Database movement
             for dbname in db_list:
@@ -466,7 +532,10 @@ class Sync:
             print("Creating remote directory if it doesn't exist")
             if self.verbose:
                 print(f' plink -v -no-antispoof -load {putty_session} "mkdir -p {self.remote_location}"' )
-            cmd = [plink, "-v", "-no-antispoof", "-load", putty_session, f'mkdir -p \"{self.remote_location}\"']
+            # create all remote dirs at once --- only creates multiple if edited files in index
+            quoted_dirs = " ".join(shlex.quote(path) for path in remote_list)
+            remote_command = f"mkdir -p -- {quoted_dirs}"
+            cmd = [plink, "-v", "-no-antispoof", "-load", putty_session, remote_command]
             try:
                 result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=20)
             except subprocess.TimeoutExpired as exc:
@@ -507,25 +576,30 @@ class Sync:
 
             # File movement
             self.local_location = self.local_location.removesuffix("/")
-            cmd = [pscp, "-r", "-p", f'{self.local_location}', f'{putty_session}:{self.remote_location}']
-            if self.verbose:
-                print()
-                print(*cmd)
-            stdout = self.execute_cmd(cmd, "Moving data with PuTTY")
+            if self.edited_files:
+                with self._staged_edited_files() as sources:
+                    cmd = [pscp, "-r", "-p", *sources, f"{putty_session}:{self.remote_location}"]
+                    if self.verbose:
+                        print()
+                        print(*cmd)
+                    stdout = self.execute_cmd(cmd, "Moving edited data with PuTTY")
+            else:
+                cmd = [pscp, "-r", "-p", f'{self.local_location}', f'{putty_session}:{self.remote_location}']
+                if self.verbose:
+                    print()
+                    print(*cmd)
+                stdout = self.execute_cmd(cmd, "Moving data with PuTTY")
             print(" DSI PuTTY data movement complete.")
 
             # delete temp columns from filesystem table
             filesystem_df = filesystem_df.drop(columns=["file_abs"], errors="ignore")
-            self.t.dsi_tables.remove("filesystem")
-            self.t.overwrite_table("filesystem", filesystem_df)
-            self.t.dsi_tables.append("filesystem")
+            self._overwrite("filesystem", filesystem_df)
 
             # Database movement
             for index, dbname in enumerate(db_list):
                 if index == 0:
-                    fnull = open(os.devnull, 'w')
-                    with redirect_stdout(fnull):
-                        self.t.unload_module('backend', self.backend_name, 'back-write')
+                    with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
+                        self.t.unload_backend()
                 full_db_path = str(Path.cwd() / dbname)
                 full_remote_db_path = str(PurePosixPath(self.remote_location) / dbname)
                 cmd = [pscp, "-p", f'{full_db_path}', f'{putty_session}:{full_remote_db_path}']
@@ -533,6 +607,8 @@ class Sync:
                     print()
                     print(*cmd)
                 stdout = self.execute_cmd(cmd, "Moving database with PuTTY")
+            with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
+                self.t.load_backend(self.backend_name, filename=self.full_db_name)
             print(" DSI PuTTY database movement complete.")
 
         elif tool.lower() == "scp":
@@ -543,20 +619,31 @@ class Sync:
 
             if not path_part.startswith("/") and "nt" not in os.name:
                 raise ValueError("Remote path must be absolute (starting with /)")
-            
+
             # making remote dir
             print("Creating remote directory if it doesn't exist")
             if self.verbose:
-                print(" ssh "+ str(host_part) + " \"mkdir -p " + path_part + "\"" )
-            cmd = ["ssh", host_part, f'mkdir -p \"{path_part}\"']
+                print(" ssh "+ str(host_part) + " \"mkdir -p " + path_part + "\"")
+            # create all remote dirs at once --- only creates multiple if edited files in index
+            quoted_dirs = " ".join(shlex.quote(path.removeprefix(host_part + ":")) for path in remote_list)
+            remote_command = f"mkdir -p -- {quoted_dirs}"
+            cmd = ["ssh", host_part, remote_command]
             self.execute_cmd(cmd, "Creating remote dir")
 
             # File movement
-            cmd = ["scp", "-rp", self.local_location, self.remote_location]
-            if self.verbose:
-                print()
-                print(*cmd)
-            self.execute_cmd(cmd, "scp data")
+            if self.edited_files:
+                with self._staged_edited_files() as sources:
+                    cmd = ["scp", "-rp", *sources, self.remote_location]
+                    if self.verbose:
+                        print()
+                        print(*cmd)
+                    stdout = self.execute_cmd(cmd, "scp edited data")
+            else:
+                cmd = ["scp", "-rp", self.local_location, self.remote_location]
+                if self.verbose:
+                    print()
+                    print(*cmd)
+                self.execute_cmd(cmd, "scp data")
             print(" DSI SCP data movement complete.")
 
             filesystem_df["file_remote"] = filesystem_df["file_remote"].str.replace(host_part+":", "", regex=False)
@@ -566,22 +653,22 @@ class Sync:
             federated_df = self.t.get_table("federated")
             federated_df["remote_location"] = federated_df["remote_location"].str.replace(host_part+":", "", regex=False)
 
-            self.t.dsi_tables.remove("filesystem")
-            self.t.overwrite_table(["federated", "filesystem"], [federated_df, filesystem_df])
-            self.t.dsi_tables.append("filesystem")
+            self._overwrite(["federated", "filesystem"], [federated_df, filesystem_df])
 
             # Database movement
             for index, dbname in enumerate(db_list):
                 # windows scp must first close project db before moving it
                 if os.name == "nt" and index == 0:
-                    fnull = open(os.devnull, 'w')
-                    with redirect_stdout(fnull):
-                        self.t.unload_module('backend', self.backend_name, 'back-write')
-                cmd = ["scp", "-p", dbname, os.path.join(self.remote_location, dbname)]
+                    with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
+                        self.t.unload_backend()
+                cmd = ["scp", "-p", dbname, posixpath.join(self.remote_location, dbname)]
                 if self.verbose:
                     print()
                     print(*cmd)
                 self.execute_cmd(cmd, "scp database")
+            if os.name == "nt":
+                with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
+                    self.t.load_backend(self.backend_name, filename=self.full_db_name)
             print(" DSI SCP database movement complete.")
         
         elif tool.lower() == "rsync":
@@ -592,13 +679,28 @@ class Sync:
 
             if not path_part.startswith("/"):
                 raise ValueError("Remote path must be absolute (starting with /)")
-            
+
             # File movement
             self.local_location = self.local_location.removesuffix("/")
-            cmd = ["rsync", "-av", f"--rsync-path=mkdir -p {path_part} && rsync", self.local_location, self.remote_location]
-            if self.verbose:
-                print(*cmd)
-            self.execute_cmd(cmd, "rsync data")
+            mkdir_first = f"--rsync-path=mkdir -p -- {shlex.quote(path_part)} && rsync"
+            if self.edited_files:
+                base = self.local_location if self.no_parent else str(Path(self.local_location).parent)
+                # paths relative to base, e.g. data/sub/b.txt
+                with tempfile.NamedTemporaryFile("w", delete=False, suffix=".txt") as fh:
+                    fh.write("\0".join(self.edited_files.values()))
+                    files_from = fh.name
+                cmd = ["rsync", "-avs", mkdir_first, "--from0", f"--files-from={files_from}", base, self.remote_location]
+                if self.verbose:
+                    print(*cmd)
+                try:
+                    self.execute_cmd(cmd, "rsync data")
+                finally:
+                    os.remove(files_from)
+            else:
+                cmd = ["rsync", "-avs", mkdir_first, self.local_location, self.remote_location]
+                if self.verbose:
+                    print(*cmd)
+                self.execute_cmd(cmd, "rsync data")
             print(" DSI Rsync data movement complete.")
 
             filesystem_df["file_remote"] = filesystem_df["file_remote"].str.replace(host_part+":", "", regex=False)
@@ -608,13 +710,11 @@ class Sync:
             federated_df = self.t.get_table("federated")
             federated_df["remote_location"] = federated_df["remote_location"].str.replace(host_part+":", "", regex=False)
 
-            self.t.dsi_tables.remove("filesystem")
-            self.t.overwrite_table(["federated", "filesystem"], [federated_df, filesystem_df])
-            self.t.dsi_tables.append("filesystem")
+            self._overwrite(["federated", "filesystem"], [federated_df, filesystem_df])
             
             # Database movement
             for dbname in db_list:
-                cmd = ["rsync", "-av", dbname, self.remote_location]
+                cmd = ["rsync", "-avs", dbname, self.remote_location]
                 if self.verbose:
                     print()
                     print(*cmd)
@@ -657,10 +757,22 @@ class Sync:
             try:
                 base_cmd = [*conduit_cmd, 'cp','-r']
                 # File Movement
+                staging = None
+                if self.edited_files:
+                    parent = str(Path(self.local_location.removesuffix("/")).parent)
+                    staging, sources = self._stage_edited_files(dir=parent)
+                    cmd = base_cmd + [*sources, self.remote_location]
+                else:
+                    cmd = base_cmd + [self.local_location, self.remote_location]
+
                 if self.verbose:
                     print("conduit cp -r " + self.local_location + " " + self.remote_location)
-                cmd = base_cmd + [self.local_location, self.remote_location]
-                stdout = self.execute_cmd(cmd, "Conduit copy data")
+                try:
+                    stdout = self.execute_cmd(cmd, "Conduit copy data")
+                finally:
+                    if staging:
+                        self._remove_staging(staging)
+
                 if "finalized" in stdout.lower():
                     print(" DSI-Conduit data movement job complete.")
                 else:
@@ -668,15 +780,13 @@ class Sync:
 
                 # delete temp columns from filesystem table
                 filesystem_df = filesystem_df.drop(columns=["file_abs"], errors="ignore")
-                self.t.dsi_tables.remove("filesystem")
-                self.t.overwrite_table("filesystem", filesystem_df)
-                self.t.dsi_tables.append("filesystem")
+                self._overwrite("filesystem", filesystem_df)
 
                 # Database Movement
                 for dbname in db_list:
                     if self.verbose:
-                        print("conduit cp " + dbname + " " + os.path.join(self.remote_location, dbname))
-                    cmd = base_cmd + [dbname, os.path.join(self.remote_location, dbname)]
+                        print("conduit cp " + dbname + " " + posixpath.join(self.remote_location, dbname))
+                    cmd = base_cmd + [dbname, posixpath.join(self.remote_location, dbname)]
                     stdout = self.execute_cmd(cmd, "Conduit copy database")
                     if "finalized" in stdout.lower():
                         print(" DSI-Conduit database movement job complete.")
@@ -694,39 +804,44 @@ class Sync:
             # File Movement
             if self.verbose:
                 print("pfcp -R " + self.local_location + " " + self.remote_location)
-            pfcp_data_cmd = f"module load marfs && pfcp -R {self.local_location} {self.remote_location}"
-            cmd = ["bash", "-lc", pfcp_data_cmd]
-            self.execute_cmd(cmd, "pfcp move data")
+            q = shlex.quote
+            staging = None
+            if self.edited_files:
+                parent = str(Path(self.local_location.removesuffix("/")).parent)
+                staging, sources = self._stage_edited_files(dir=parent)
+                copies = " && ".join(f"pfcp -R {q(src)} {q(self.remote_location)}" for src in sources)
+                pfcp_data_cmd = f"module load marfs && {copies}"
+            else:
+                pfcp_data_cmd = f"module load marfs && pfcp -R {q(self.local_location)} {q(self.remote_location)}"
+            try:
+                self.execute_cmd(["bash", "-lc", pfcp_data_cmd], "pfcp move data")
+            finally:
+                if staging:
+                    self._remove_staging(staging)
             print(" DSI submitted pfcp data movement job.")
 
             # delete temp columns from filesystem table
             filesystem_df = filesystem_df.drop(columns=["file_abs"], errors="ignore")
-            self.t.dsi_tables.remove("filesystem")
-            self.t.overwrite_table("filesystem", filesystem_df)
-            self.t.dsi_tables.append("filesystem")
+            self._overwrite("filesystem", filesystem_df)
 
             # Database Movement
             for dbname in db_list:
+                remote_db = posixpath.join(self.remote_location, dbname)
                 if self.verbose:
-                    print("pfcp " + dbname + " " + os.path.join(self.remote_location, dbname))
-                pfcp_db_cmd = f"module load marfs && pfcp {dbname} {os.path.join(self.remote_location, dbname)}"
-                cmd = ["bash", "-lc", pfcp_db_cmd]
-                self.execute_cmd(cmd, "pfcp move database")
+                    print("pfcp " + dbname + " " + remote_db)
+                pfcp_db_cmd = f"module load marfs && pfcp {q(dbname)} {q(remote_db)}"
+                self.execute_cmd(["bash", "-lc", pfcp_db_cmd], "pfcp move database")
                 print(" DSI submitted pfcp database movement job.")
-        
+
         elif tool.lower() == "ftp":
             # delete temp columns from filesystem table -- do after data has been moved
             filesystem_df = filesystem_df.drop(columns=["file_abs"], errors="ignore")
-            self.t.dsi_tables.remove("filesystem")
-            self.t.overwrite_table("filesystem", filesystem_df)
-            self.t.dsi_tables.append("filesystem")
+            self._overwrite("filesystem", filesystem_df)
 
         elif tool.lower() == "git":
             # delete temp columns from filesystem table -- do after data has been moved
             filesystem_df = filesystem_df.drop(columns=["file_abs"], errors="ignore")
-            self.t.dsi_tables.remove("filesystem")
-            self.t.overwrite_table("filesystem", filesystem_df)
-            self.t.dsi_tables.append("filesystem")
+            self._overwrite("filesystem", filesystem_df)
 
         else:
             raise TypeError(f"Data movement format not supported:, Type: {tool}")
@@ -835,19 +950,19 @@ class Sync:
                 federation_df = pd.concat([federation_df, df], ignore_index=True).drop_duplicates()
                 self.t.overwrite_table("federation", federation_df)
             else:
-                fnull = open(os.devnull, 'w')
-                with redirect_stdout(fnull):
-                    self.t.load_module('plugin', "Dataframe", "reader", collection=df, table_name="federation")
-                    self.t.artifact_handler(interaction_type='ingest')
+                with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
+                    self.t.load_reader("Dataframe", collection=df, table_name="federation")
+                    self.t.ingest()
+                    self.t.active_metadata = OrderedDict()
 
 
     def get_data(self, db_name: str, workspace_folder: str | None = None, subset_remote_files: list | None = None):
         curr_tables = self.t.list(True)
         if "federation" not in curr_tables or self.t.get_table("federation").empty:
             raise RuntimeError("Must first download DSI databases with the get() function")
-        if " " in db_name:
-            raise ValueError("Input db_name cannot have spaces")
-        db_data = self.t.artifact_handler("query", query=f"SELECT * FROM federation WHERE db_name LIKE '%{db_name}%'")
+        if " " in db_name or "'" in db_name:
+            raise ValueError("Input db_name cannot have spaces or single quotes (')")
+        db_data = self.t.query(query=f"SELECT * FROM federation WHERE db_name LIKE '%{db_name}%'")
         
         if db_data.empty:
             raise ValueError(f"Could not find a downloaded database named '{db_name}'")
@@ -874,70 +989,73 @@ class Sync:
 
         t2 = Terminal()
         backend_name = self.t.identify_backend(db_data["local_db_path"])
-        fnull = open(os.devnull, 'w')
-        with redirect_stdout(fnull):
-            t2.load_module('backend', backend_name, 'back-write', filename=db_data["local_db_path"])
+        if backend_name is None:
+            raise RuntimeError(f"Error opening retrieved database: {db_data['local_db_path']}")
+        with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
+            t2.load_backend(backend_name, filename=db_data["local_db_path"])
 
-        db_tables = t2.list(True)
-        if "filesystem" not in db_tables or "federated" not in db_tables:
-            raise ValueError(f"Cannot download data from '{db_name}' because it has not been indexed by DSI.")
-        remote_loc = t2.get_table("federated")["remote_location"].iloc[0]
+        try:
+            db_tables = t2.list(True)
+            if "filesystem" not in db_tables or "federated" not in db_tables:
+                raise ValueError(f"Cannot download data from '{db_name}' because it has not been indexed by DSI.")
+            remote_loc = t2.get_table("federated")["remote_location"].iloc[0]
 
-        with open(f'{db_data["workspace_folder"]}/host_usernames.json', "r", encoding="utf-8") as f:
-            host_username = yaml.safe_load(f)
-        username = (host_username or {}).get(db_data['location'], "")
+            with open(f'{db_data["workspace_folder"]}/host_usernames.json', "r", encoding="utf-8") as f:
+                host_username = yaml.safe_load(f)
+            username = (host_username or {}).get(db_data['location'], "")
 
-        if not workspace_folder:
-            workspace_folder = f"_dsi_datasets_folder_{uuid.uuid4().hex[:8]}"
-        
-        # add unique hash to download data
-        workspace_folder = os.path.join(workspace_folder, db_data["folder_hash"])
+            if not workspace_folder:
+                workspace_folder = f"_dsi_datasets_folder_{uuid.uuid4().hex[:8]}"
+            
+            # add unique hash to download data
+            workspace_folder = os.path.join(workspace_folder, db_data["folder_hash"])
 
-        # if data files are URLs, then download them from filesystem, not using federated
-        def is_url(s):
-            try:
-                result = urlparse(s)
-                return all([result.scheme, result.netloc])
-            except Exception:
-                return False
+            # if data files are URLs, then download them from filesystem, not using federated
+            def is_url(s):
+                try:
+                    result = urlparse(s)
+                    return all([result.scheme, result.netloc])
+                except Exception:
+                    return False
 
-        if is_url(remote_loc):
-            remote_files = t2.get_table("filesystem")["file_remote"].tolist()
-            if subset_remote_files is not None:
-                select_files = list(set(remote_files) & set(subset_remote_files))
-                remote_files = select_files
-                if len(subset_remote_files) != len(select_files):
-                    missing_files = list(set(subset_remote_files) - set(select_files))
-                    print("WARNING: These remote files do not exist:", ", ".join(missing_files))
-            parent_url = os.path.commonprefix(remote_files)
-            for remote_url in remote_files:
-                # Downloading each file from filesystem
-                db_info, username = pull_data(db_data["location_type"], db_data["location"], remote_url, 
-                                            workspace_folder, username, internal_use=True, parent_hash=parent_url)
-                new_folder = Path(db_info.pop("new_db_folder"))
-                if new_folder.is_dir() and not any(new_folder.iterdir()):
-                    new_folder.rmdir()
-        else:
-            if subset_remote_files is not None:
-                remote_files = t2.get_table("filesystem")["file_remote"]
-                select_files = list(set(remote_files) & set(subset_remote_files))
-                if len(subset_remote_files) != len(select_files):
-                    missing_files = list(set(subset_remote_files) - set(select_files))
-                    print("WARNING: These remote files do not exist:", ", ".join(missing_files))
-                for remote_file in select_files:
-                    db_info, username = pull_data(db_data["location_type"], db_data["location"], remote_file, 
-                                                workspace_folder, username, internal_use=True)
+            if is_url(remote_loc):
+                remote_files = t2.get_table("filesystem")["file_remote"].tolist()
+                if subset_remote_files is not None:
+                    select_files = list(set(remote_files) & set(subset_remote_files))
+                    remote_files = select_files
+                    if len(subset_remote_files) != len(select_files):
+                        missing_files = list(set(subset_remote_files) - set(select_files))
+                        print("WARNING: These remote files do not exist:", ", ".join(missing_files))
+                parent_url = os.path.commonprefix(remote_files)
+                for remote_url in remote_files:
+                    # Downloading each file from filesystem
+                    db_info, username = pull_data(db_data["location_type"], db_data["location"], remote_url, 
+                                                workspace_folder, username, internal_use=True, parent_hash=parent_url)
                     new_folder = Path(db_info.pop("new_db_folder"))
                     if new_folder.is_dir() and not any(new_folder.iterdir()):
                         new_folder.rmdir()
             else:
-                # Currently pulling all referenced data -- eventually allow user to download certain data
-                db_info, username = pull_data(db_data["location_type"], db_data["location"], remote_loc, 
-                                            workspace_folder, username, internal_use=True)
-                new_folder = Path(db_info.pop("new_db_folder"))
-                if new_folder.is_dir() and not any(new_folder.iterdir()):
-                    new_folder.rmdir()
-
+                if subset_remote_files is not None:
+                    remote_files = t2.get_table("filesystem")["file_remote"]
+                    select_files = list(set(remote_files) & set(subset_remote_files))
+                    if len(subset_remote_files) != len(select_files):
+                        missing_files = list(set(subset_remote_files) - set(select_files))
+                        print("WARNING: These remote files do not exist:", ", ".join(missing_files))
+                    for remote_file in select_files:
+                        db_info, username = pull_data(db_data["location_type"], db_data["location"], remote_file, 
+                                                    workspace_folder, username, internal_use=True)
+                        new_folder = Path(db_info.pop("new_db_folder"))
+                        if new_folder.is_dir() and not any(new_folder.iterdir()):
+                            new_folder.rmdir()
+                else:
+                    # Currently pulling all referenced data -- eventually allow user to download certain data
+                    db_info, username = pull_data(db_data["location_type"], db_data["location"], remote_loc, 
+                                                workspace_folder, username, internal_use=True)
+                    new_folder = Path(db_info.pop("new_db_folder"))
+                    if new_folder.is_dir() and not any(new_folder.iterdir()):
+                        new_folder.rmdir()
+        finally:
+            t2.close()
 
     def gen_uuid(self, st):
         '''
@@ -1010,14 +1128,11 @@ class HPSSSync:
     Sync is where data movement functions such as copy (to HPSS) and
     sync (local filesystem with remote) exist.
     """
-    remote_dir = None
-    local_files = []
-    tar_files = []
-
     def __init__(self, project_name="test"):
-        # Helper function to get parent module names.
-
         self.project_name = project_name
+        self.remote_dir = None
+        self.local_files = []
+        self.tar_files = []
 
     def index(self, local_files, remote_dir, tar_name, isVerbose=False):
         """
@@ -1081,9 +1196,8 @@ class HPSSSync:
                 print("trying db: ", f)
             assert os.path.exists(f)
 
-            fnull = open(os.devnull, 'w')
-            with redirect_stdout(fnull):
-                t.load_module('backend','Sqlite','back-read', filename=f)
+            with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
+                t.load_backend('Sqlite', filename=f)
         except Exception:
             print(f"Database {f} not found")
             raise
@@ -1110,13 +1224,14 @@ class HPSSSync:
                 writer.writerows(rows)
 
             # Add filesystem table
-            t.load_module('plugin', 'Csv', 'reader', filenames=".fs.csv", table_name="filesystem_hpss")
-            t.artifact_handler(interaction_type='ingest')
+            t.load_reader('Csv', filenames=".fs.csv", table_name="filesystem_hpss")
+            t.ingest()
+            os.remove(".fs.csv")
 
         t.close()
 
     def move(self, tool="copy", isVerbose=False, **kwargs):
-        self.copy(tool,isVerbose,kwargs)
+        self.copy(tool,isVerbose, **kwargs)
 
     def copy(self, tool="copy", isVerbose=False, **kwargs):
         """
@@ -1132,9 +1247,8 @@ class HPSSSync:
                 print("trying db: ", f)
             assert os.path.exists(f)
 
-            fnull = open(os.devnull, 'w')
-            with redirect_stdout(fnull):
-                t.load_module('backend','Sqlite','back-read', filename=f)
+            with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
+                t.load_backend('Sqlite', filename=f)
         except Exception:
             print(f"Database {f} not found")
             raise
@@ -1144,6 +1258,7 @@ class HPSSSync:
         if fs_t.empty:
             print( " Filesystem table not found. Try running Index first.")
             print( " Data copy failed. ")
+            t.close()
             return
 
         t.close()
@@ -1154,7 +1269,8 @@ class HPSSSync:
             if isVerbose:
                 print( " copying " + f.get_full_path() + " to: " + self.remote_dir)
 
-        t.load_module('backend','HPSS', 'back-write', hpss_files=hpss_files)
+        t.load_backend('HPSS', hpss_files=hpss_files)
         # Data movement via the hsi HPSS commands
-        t.artifact_handler(interaction_type='ingest')
+        t.ingest()
+        t.close()
         print( " Data Copy Complete! ")
