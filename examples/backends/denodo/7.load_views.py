@@ -11,7 +11,8 @@ from dsi.dsi import DSI
 
 def main():
     # True means every view in the catalogue; pass a string to narrow it.
-    dsi = DSI(backend_name="Denodo", params={"views": True})
+    dsi = DSI(backend_name="Denodo")
+    dsi.query({"views": True}, collection=True)
 
     print("\nTable Summary:")
     dsi.summary("denodo_views")
@@ -27,7 +28,7 @@ def main():
 
     dsi.close()
 
-    # One subject area only:  params={"views": "your_keyword"}
+    # One subject area only:  dsi.query({"views": "your_keyword"}, collection=True)
 
 if __name__ == "__main__":
     main()

@@ -6,9 +6,10 @@ Viewing the table: all 17 columns, or a chosen subset.
 from dsi.dsi import DSI
 
 def main():
-    dsi = DSI(
-        backend_name="Denodo",
-        params={"keywords": "CUI", "search_in": ["properties"], "match": "substring"},
+    dsi = DSI(backend_name="Denodo")
+    dsi.query(
+        {"keywords": "CUI", "search_in": ["properties"], "match": "substring"},
+        collection=True,
     )
 
     print("\nAll columns (wide):")

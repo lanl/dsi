@@ -5,40 +5,30 @@ The two search parameters that shape a query:
                                column_names, column_descriptions)
   match     - how to match    (substring, all_words, any_words)
 
-Authenticates once, then reuses that token for every query.
+Logs in once; every query reuses the same connection.
 """
 
 from dsi.dsi import DSI
 
-def row_count(dsi):
-    return len(dsi.get_table("denodo_search_results", collection=True))
+def row_count(dsi, params):
+    return len(dsi.query(params, collection=True))
 
 def main():
-    # The first query authenticates; keep its token for the rest
-    first = DSI(backend_name="Denodo",
-                params={"keywords": "area", "search_in": ["name"]})
-    token = first.loaded_backend.token
-    print(f"\nsearch_in=['name']                 'area' -> {row_count(first)} views")
-    first.close()
+    dsi = DSI(backend_name="Denodo")
 
-    for scope in ["description", "properties", "column_names", "column_descriptions"]:
-        dsi = DSI(backend_name="Denodo", token=token,
-                  params={"keywords": "area", "search_in": [scope]})
-        print(f"search_in=['{scope}']  'area' -> {row_count(dsi)} views")
-        dsi.close()
+    for scope in ["name", "description", "properties", "column_names", "column_descriptions"]:
+        count = row_count(dsi, {"keywords": "area", "search_in": [scope]})
+        print(f"search_in=['{scope}']  'area' -> {count} views")
 
     # The three matching modes, on a two-word phrase
     print()
     for match in ["substring", "all_words", "any_words"]:
-        dsi = DSI(backend_name="Denodo", token=token,
-                  params={"keywords": "area type", "search_in": ["name"], "match": match})
-        print(f"match='{match}'   'area type' -> {row_count(dsi)} views")
-        dsi.close()
+        count = row_count(dsi, {"keywords": "area type", "search_in": ["name"], "match": match})
+        print(f"match='{match}'   'area type' -> {count} views")
 
     # An empty keyword returns the whole catalog
-    whole = DSI(backend_name="Denodo", token=token, params={"keywords": ""})
-    print(f"\nkeywords=''  (whole catalog) -> {row_count(whole)} views")
-    whole.close()
+    print(f"\nkeywords=''  (whole catalog) -> {row_count(dsi, {'keywords': ''})} views")
+    dsi.close()
 
 if __name__ == "__main__":
     main()

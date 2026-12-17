@@ -10,11 +10,14 @@ plus the OAuth client settings, from environment variables or
 from dsi.dsi import DSI
 
 def main():
-    # Search every view's custom properties for the term "CUI"
-    dsi = DSI(
-        backend_name="Denodo",
-        params={"keywords": "CUI", "search_in": ["properties"], "match": "substring"},
+    # Connecting only validates; the query fetches the data.
+    # Search every view's custom properties for the term "CUI".
+    dsi = DSI(backend_name="Denodo")
+    df = dsi.query(
+        {"keywords": "CUI", "search_in": ["properties"], "match": "substring"},
+        collection=True,
     )
+    print(f"\nFetched {len(df)} rows into {df.attrs['table_name']}")
 
     print("\nTable List:")
     dsi.list()
@@ -22,8 +25,8 @@ def main():
     print("\nTable Summary:")
     dsi.summary()
 
-    print("\nSchema:")
-    print(dsi.schema())          # no arguments: returns this backend's schema
+    print("\nQuery guide:")
+    print(dsi.schema())          # every supported query and the table it fills
 
     dsi.close()
 

@@ -8,9 +8,10 @@ After this, the data can be explored offline: no Denodo, no token.
 from dsi.dsi import DSI
 
 def main():
-    dsi = DSI(
-        backend_name="Denodo",
-        params={"keywords": "CUI", "search_in": ["properties"], "match": "substring"},
+    dsi = DSI(backend_name="Denodo")
+    dsi.query(
+        {"keywords": "CUI", "search_in": ["properties"], "match": "substring"},
+        collection=True,
     )
 
     print("\nWhat was loaded:")

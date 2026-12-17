@@ -10,7 +10,8 @@ described in README.md ("Configuration").
 from dsi.dsi import DSI
 
 def main():
-    dsi = DSI(backend_name="Denodo", params={"databases": []})
+    dsi = DSI(backend_name="Denodo")
+    dsi.query({"databases": []}, collection=True)
 
     print("\nTable Summary:")
     dsi.summary("denodo_databases")
@@ -20,7 +21,7 @@ def main():
 
     dsi.close()
 
-    # One database only:  params={"databases": ["<a name from db_name>"]}
+    # One database only:  dsi.query({"databases": ["<a name from db_name>"]}, collection=True)
     # An unknown name is rejected before any metadata is fetched.
 
 

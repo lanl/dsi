@@ -5,14 +5,16 @@ Two ways to look inside the loaded table:
   search() - free text across every column
 
 Neither makes another API call: both work on the table already in memory.
+A plain string passed to dsi.query() does the same, e.g. dsi.query("ranking > 5").
 """
 
 from dsi.dsi import DSI
 
 def main():
-    dsi = DSI(
-        backend_name="Denodo",
-        params={"keywords": "CUI", "search_in": ["properties"], "match": "substring"},
+    dsi = DSI(backend_name="Denodo")
+    dsi.query(
+        {"keywords": "CUI", "search_in": ["properties"], "match": "substring"},
+        collection=True,
     )
 
     print("\nViews whose name contains 'area':")

@@ -2,8 +2,9 @@
 Denodo Data Catalog Backend for DSI
 
 Read-only backend that pulls metadata from a Denodo Data Catalog REST API
-and exposes it as in-memory DSI tables. Which tables fill depends on the
-``params`` passed to the backend:
+and exposes it as in-memory DSI tables. Creating the backend only opens and
+validates the connection; data is fetched with ``query_artifacts()``, one
+table per dictionary query:
 
 =========================  ==========================================  ========================
 Table                      Filled by                                   Cost
@@ -15,8 +16,9 @@ Table                      Filled by                                   Cost
 ``denodo_properties``      ``{"columns": <scope>}``                    the same request
 =========================  ==========================================  ========================
 
-Every table is created with all of its columns, whether or not it holds
-rows, so ``summary()`` and ``display()`` work before anything is fetched.
+A string query searches the tables already fetched. ``get_schema()``
+describes every query, and ``get_table()`` returns an empty table with all
+of its columns for a table that has not been fetched yet.
 
 ``denodo_columns`` and ``denodo_properties`` come from the same per-view
 request, so one harvest fills both. That request takes roughly a second
@@ -46,6 +48,7 @@ import html          # for normalization,  for unescape
 import logging       # for normalization, because the contract requires URLs it can't classify to be logged for review, never silently discarded.
 import re            # for normalization, for the tag and href patterns
 import difflib
+from textwrap import dedent
 
 from pathlib import Path
 
@@ -138,7 +141,7 @@ def save_config(path=None, **settings):
 
     Example
     -------
-    >>> from dsi.backends.denodo import save_config
+    >>> from dsi.backend.webserver.denodo import save_config
     >>> save_config(base_url="https://<data-catalog-host>",
     ...             client_id="...",
     ...             auth_url="...", token_url="...",
@@ -540,10 +543,13 @@ class Denodo(Webserver):
     # ----------------------------------------------------------------------
     # Initialization
     # ----------------------------------------------------------------------
-    def __init__(self, url=None, params=None, **kwargs):
+    def __init__(self, url=None, **kwargs):
         """
-        Initialize backend and optionally load data from the Denodo
-        Data Catalog REST API.
+        Open and validate a connection to the Denodo Data Catalog REST API.
+
+        No data is fetched here and the cache starts empty. Use
+        ``query_artifacts()`` afterwards; ``get_schema()`` lists the
+        supported queries.
 
         Parameters
         ----------
@@ -551,15 +557,6 @@ class Denodo(Webserver):
             Base Data Catalog URL. If None, resolved from the
             DENODO_BASE_URL environment variable, then from the
             local config file ~/.denodo/config.json.
-        `params` : dict, optional
-            Dictionary of initial query parameters used to fetch data.
-
-            Supported keys:
-                - keywords : str - Full-text metadata search
-                - database : str - Load all views from one database
-                - view : str - Direct view lookup (requires 'database')
-                - limit : int - Maximum number of views to retrieve
-                  (default: 100)
         `**kwargs` : dict
             Additional keyword arguments:
                 - config : str or Path, optional
@@ -583,7 +580,14 @@ class Denodo(Webserver):
         Bearer token is required before the backend can load any data.
         Tokens expire, so a new login may be needed each session.
         """
-
+        # DSI() always passes params (empty by default). Anything in it would
+        # otherwise be silently ignored, now that init no longer fetches data.
+        if kwargs.pop("params", None):
+            raise ValueError(
+                "Denodo does not fetch data when it is created. Create the "
+                "backend first, then call query_artifacts({...}) "
+                "(or dsi.query({...}, collection=True))."
+            )
 
         # A probe (only_validate=True, no token) must never raise and must
         # never open the OAuth browser popup: dsi.list_backends() does exactly
@@ -670,41 +674,20 @@ class Denodo(Webserver):
             "denodo_properties": self.PROPERTIES_SCHEMA,
         }
 
-        # Table data: table name -> column-oriented OrderedDict.
-        # Every registered table exists from the start, even when empty.
-        self._cache = OrderedDict(
-            (name, self._rows_to_table([], columns))
-            for name, columns in self.schemas.items()
-        )
+        # Table data: table name -> column-oriented OrderedDict. Starts empty;
+        # each query_artifacts() call adds (or replaces) the table it fetched.
+        self._cache = OrderedDict()
         self._view_map = {}
-
-        self._loaded = False
-        self.params = params or {}
         self.validate_error_msg = None
 
-        # skip data retrieval if only checking connection
-        if kwargs.get("only_validate", False):
+        # skip the connection check if only probing the configuration
+        if only_validate:
             return
 
-
-        
-        # Validate connection before attempting to load data
         if not self.validate_connection():
-            self._loaded = False
             raise ConnectionError(
                 self.validate_error_msg or "Failed to connect to the Denodo Data Catalog"
             )
-
-        # Initial data load (only if connection is valid and params provided)
-        if self.params:
-            try:
-                self._load_initial_data(self.params)
-                self._loaded = True
-            except Exception as e:
-                self._loaded = False
-                raise RuntimeError(f"Failed to load initial data: {e}") from e
-        else:
-            self._loaded = True
 
 
     # ----------------------------------------------------------------------
@@ -781,7 +764,7 @@ class Denodo(Webserver):
 
 
     # ----------------------------------------------------------------------
-    # Initial Data Load
+    # Fetching data (used by query_artifacts)
     # ----------------------------------------------------------------------
     def _validate_params(self, params):
         """
@@ -817,166 +800,106 @@ class Denodo(Webserver):
         )   
 
 
-    def _load_initial_data(self, params):
+    # Layer 3 (attached resources) has no dedicated table in v1.0.
+    # The Step 0 probe verified only one real per-view resource:
+    # a documentation URL embedded in the description field
+    # (544 URLs, strictly 1:1 with views, scalar value). A separate
+    # table only pays off for 1:many relationships; for a 1:1
+    # scalar it would just add a pointless JOIN. The resource is
+    # therefore folded into denodo_views as the nullable
+    # documentation_url column. If a future Denodo version exposes
+    # 1:many attachments, reintroduce a denodo_resources table.
+
+    def _fetch(self, params):
         """
-        Loads metadata from the Data Catalog API based on query parameters.
+        Run one dictionary query against the Data Catalog and store its table.
 
-        Supports:
-            - Single query (dict)
-            - Multiple queries (list of dicts)
-            - Direct view lookup (view + database parameters)
+        The keys decide which table is filled (see get_schema()):
 
-        Results are deduplicated by (database, view) and stored across
-        four DSI tables, organized by data layer:
+            Tier 1 (discover):  {"keywords": ...}   -> denodo_search_results
+                                {"databases": [...]} -> denodo_databases
+                                {"views": True}      -> denodo_views
+            Tier 2 (details):   {"columns": <scope>} -> denodo_columns
+                                (and denodo_properties, from the same calls)
 
-            Layer 1 (database):  denodo_databases
-                one row per VDB
-            Layer 2 (view):      denodo_views + denodo_properties
-                one row per view in denodo_views; the 341 custom
-                properties are Layer-2 metadata stored in a separate
-                long EAV table (denodo_properties) purely for storage
-                reasons -- wide fixed columns would break whenever a
-                new property is defined
-            Layer 2.5 (schema):  denodo_columns
-                one row per column of each view
-            Layer 3 (resource):  no dedicated table in v1.0
-                the only verified per-view resource is a scalar 1:1
-                documentation URL, folded into denodo_views as the
-                nullable documentation_url column
-
-        Note: tables are storage units, layers are concepts -- the
-        mapping is not 1:1 (Layer 2 spans two tables; Layer 3 lives
-        inside Layer 2's table). Data layers are also orthogonal to
-        this backend's four processing stages (transport -> wrappers ->
-        normalization -> assembly): every layer flows through all four.
+        The fetched table replaces any earlier copy of it in the cache.
 
         Parameters
         ----------
-        params : dict or list of dict
-            Query parameters or list of query parameter dicts.
-            Each dict can contain:
-                - view : str - Direct view lookup (requires 'database')
-                - database : str - Load all views from one database
-                - keywords : str - Full-text metadata search
-                - limit : int - Maximum number of views (default: 100)
+        params : dict
+            One query dict.
+
+        Returns
+        -------
+        str
+            Name of the table this query filled.
         """
-        # Normalize params to list
-        if isinstance(params, dict):
-            query_list = [params]
-        elif isinstance(params, list) and all(isinstance(p, dict) for p in params):
-            query_list = params
-        else:
-            raise TypeError("params must be a dict or a list of dicts")
-        # Validate every query before fetching anything: a typo in the third
-        # query should not be discovered after the first two have already
-        # hit the network.
-        for query_params in query_list:
-            self._validate_params(query_params)
+        self._validate_params(params)
 
-
-        # Collect results from all queries
-
-        search_rows = []   # search path -> flat rows from the POST response only
-        database_rows = []  # databases path -> one row per database
-        view_rows = []     # views path -> one row per view, from the search harvest
-        column_rows = []    # columns path -> one row per column of each view
-        property_rows = []  # columns path -> one row per custom property
-
-
-        for query_params in query_list:
-            # 'view' and 'database' date from the original design, where every
-            # table came from one view-details call per view. Both tables they
-            # fed now come from cheaper sources, so they are refused with a
-            # pointer instead of silently doing nothing.
-            if "view" in query_params or "database" in query_params:
-                raise ValueError(
-                    "'view' and 'database' are no longer supported. Use "
-                    "params={'views': True} for the view table, or "
-                    "params={'columns': ['database.view', ...]} for the columns "
-                    "and custom properties of specific views."
-                )
-
-            elif "databases" in query_params:
-                # Layer 1: one row per database. Independent of the
-                # view-details path, so it needs no view fetches.
-                database_rows.extend(
-                    self._build_database_rows(query_params["databases"])
-                )
-            elif "views" in query_params:
-                # Same POST the search path uses, but mapped to the contract's
-                # column names. 45 requests for the whole catalogue, where one
-                # view-details call per view would cost 4,418 (contract 2.2).
-                wanted = query_params["views"]
-                flat = self._run_single_query(
-                    {"keywords": wanted if isinstance(wanted, str) else ""}
-                )
-                view_rows.extend(self._build_view_rows(flat))
-            elif "columns" in query_params:
-                # One harvest feeds both tables: schema[] and propertyInfo
-                # arrive in the same view-details response (contract 2.4, 2.5).
-                targets = self._resolve_scope(query_params["columns"])
-                details, failed = self._harvest_view_details(targets)
-                self.failed_views.extend(failed)
-
-                columns, properties = self._extract_tables(details)
-                column_rows.extend(columns)
-                property_rows.extend(properties)           
-            else:
-                # Search: POST /search/metadata only, no view-details calls
-                search_rows.extend(self._run_single_query(query_params))
-
-        # Search results: one row per hit, deduplicated by (database, view)
-        if search_rows:
-            seen, unique_rows = set(), []
-            for row in search_rows:
-                key = (row.get("database_name"), row.get("name"))
-                if key not in seen:
-                    seen.add(key)
-                    unique_rows.append(row)
-            self._cache["denodo_search_results"] = self._rows_to_table(
-                unique_rows, self.SEARCH_SCHEMA
-            )
-        if database_rows:
-            self._cache["denodo_databases"] = self._rows_to_table(
-                database_rows, self.DATABASES_SCHEMA
-            )
-        if view_rows:
-            # Composite key (db_name, view_name) -- Principle #2. Verified
-            # unique across all 4,418 views on prod, 2026-09-29.
-            seen, unique_views = set(), []
-            for row in view_rows:
-                key = (row["db_name"], row["view_name"])
-                if key not in seen:
-                    seen.add(key)
-                    unique_views.append(row)
-
-            self._cache["denodo_views"] = self._rows_to_table(
-                unique_views, self.VIEWS_SCHEMA
-            )
-        if column_rows:
-            self._cache["denodo_columns"] = self._rows_to_table(
-                column_rows, self.COLUMNS_SCHEMA
+        # 'view' and 'database' date from the original design, where every
+        # table came from one view-details call per view. Both tables they
+        # fed now come from cheaper sources, so they are refused with a
+        # pointer instead of silently doing nothing.
+        if "view" in params or "database" in params:
+            raise ValueError(
+                "'view' and 'database' are no longer supported. Use "
+                "query_artifacts({'views': True}) for the view table, or "
+                "query_artifacts({'columns': ['database.view', ...]}) for the "
+                "columns and custom properties of specific views."
             )
 
-        if property_rows:
+        if "databases" in params:
+            # Layer 1: one row per database. Independent of the
+            # view-details path, so it needs no view fetches.
+            table_name, schema = "denodo_databases", self.DATABASES_SCHEMA
+            rows = self._build_database_rows(params["databases"])
+        elif "views" in params:
+            # Same POST the search path uses, but mapped to the contract's
+            # column names. 45 requests for the whole catalogue, where one
+            # view-details call per view would cost 4,418 (contract 2.2).
+            # Composite key (db_name, view_name) -- Principle #2.
+            wanted = params["views"]
+            flat = self._run_single_query(
+                {"keywords": wanted if isinstance(wanted, str) else ""}
+            )
+            table_name, schema = "denodo_views", self.VIEWS_SCHEMA
+            rows = self._unique_rows(self._build_view_rows(flat), ("db_name", "view_name"))
+        elif "columns" in params:
+            # One harvest feeds both tables: schema[] and propertyInfo
+            # arrive in the same view-details response (contract 2.4, 2.5).
+            # Only denodo_columns is returned; denodo_properties is cached
+            # alongside it, so list()/display() can show it without a refetch.
+            targets = self._resolve_scope(params["columns"])
+            details, failed = self._harvest_view_details(targets)
+            self.failed_views.extend(failed)
+
+            columns, properties = self._extract_tables(details)
+            table_name, schema, rows = "denodo_columns", self.COLUMNS_SCHEMA, columns
+            self._cache[table_name] = self._rows_to_table(rows, schema)
             self._cache["denodo_properties"] = self._rows_to_table(
-                property_rows, self.PROPERTIES_SCHEMA
+                properties, self.PROPERTIES_SCHEMA
             )
+            return table_name
+        else:
+            # Search: POST /search/metadata only, no view-details calls
+            table_name, schema = "denodo_search_results", self.SEARCH_SCHEMA
+            rows = self._unique_rows(self._run_single_query(params), ("database_name", "name"))
 
-        self._loaded = True
+        self._cache[table_name] = self._rows_to_table(rows, schema)
+        return table_name
 
 
+    @staticmethod
+    def _unique_rows(rows, key_cols):
+        """Keep the first row for each key, in order."""
+        seen, unique = set(), []
+        for row in rows:
+            key = tuple(row.get(col) for col in key_cols)
+            if key not in seen:
+                seen.add(key)
+                unique.append(row)
+        return unique
 
-
-        # Layer 3 (attached resources) has no dedicated table in v1.0.
-        # The Step 0 probe verified only one real per-view resource:
-        # a documentation URL embedded in the description field
-        # (544 URLs, strictly 1:1 with views, scalar value). A separate
-        # table only pays off for 1:many relationships; for a 1:1
-        # scalar it would just add a pointless JOIN. The resource is
-        # therefore folded into denodo_views as the nullable
-        # documentation_url column. If a future Denodo version exposes
-        # 1:many attachments, reintroduce a denodo_resources table.
 
 
     def _get_view_details(self, view_name, db_name):
@@ -1651,7 +1574,7 @@ class Denodo(Webserver):
         print()
 
 
-    def num_tables(self, **kwargs):
+    def num_tables(self):
         """Print and return the number of loaded tables."""
         count = len(self._cache)
         print(f"Database now has {count} table{'' if count == 1 else 's'}")
@@ -1660,28 +1583,87 @@ class Denodo(Webserver):
 
     def get_schema(self):
         """
-        Return a CREATE TABLE-style description of every registered table.
-        Column types are inferred from the first non-null value (TEXT if none).
+        Describe the query_artifacts() inputs, the table each one fills,
+        and the columns of every table. Available right after init, before
+        any query has run.
         """
-        statements = []
-        for name, columns in self.schemas.items():
-            table = self._cache.get(name, {})
-            lines = []
-            for col in columns:
-                dtype = "TEXT"
-                for value in table.get(col, []):
-                    if value is None:
-                        continue
-                    if isinstance(value, bool):       # check bool before int
-                        dtype = "BOOLEAN"
-                    elif isinstance(value, int):
-                        dtype = "INTEGER"
-                    elif isinstance(value, float):
-                        dtype = "REAL"
-                    break
-                lines.append(f"    {col} {dtype}")
-            statements.append(f"CREATE TABLE {name} (\n" + ",\n".join(lines) + "\n);")
-        return "\n\n".join(statements)
+        tables = "\n".join(
+            f"    {name}: {', '.join(columns)}"
+            for name, columns in self.schemas.items()
+        )
+        return dedent("""
+            Denodo webserver query guide
+            ============================
+
+            Initialization
+            --------------
+            Denodo() resolves the catalog URL and OAuth settings (argument, then
+            environment variable, then ~/.denodo/config.json), validates the
+            connection, and starts with an empty cache. It does not fetch data.
+
+
+            How queries work
+            ----------------
+            Dictionary input: fetch from the Data Catalog
+
+                df = backend.query_artifacts({"keywords": "climate"})
+
+            Each dictionary query fills one table, stores it in the cache
+            (replacing an earlier copy of that table) and returns it as one
+            pandas DataFrame. The table name is in df.attrs["table_name"]; use it
+            with get_table(), display() or summary(), and list() to see every
+            cached table.
+
+            String input: search the cache, no request is made
+
+                matches = backend.query_artifacts("climate")
+                matches = backend.query_artifacts("countEndorsements > 0")
+
+            A plain string returns the matching rows; a string with an operator
+            (= == != > < >= <= ~ ~~, or a (low, high) range) is a relational
+            query on one column. Both return a list of DSI ValueObjects.
+
+
+            Tier 1: discover views and databases
+            ------------------------------------
+            {"keywords": "<text>"}  ->  denodo_search_results
+                One row per search hit (POST /search/metadata).
+                "" searches the whole catalog. Optional keys:
+                    search_in  : list of name, description, properties,
+                                 column_names, column_descriptions
+                                 (default: name, description)
+                    match      : substring | all_words | any_words
+                                 (default: any_words)
+                    categories : list of category ids
+                    tags       : list of tag ids
+                    limit      : maximum number of rows (default: every hit)
+
+            {"databases": []}  ->  denodo_databases
+                One row per database; [] for every visible database, or a list
+                of database names. Two requests.
+
+            {"views": True}  ->  denodo_views
+                One row per view in the whole catalog, or pass a keyword instead
+                of True to keep only the views it matches.
+
+
+            Tier 2: details of chosen views
+            -------------------------------
+            {"columns": <scope>}  ->  denodo_columns (returned)
+                                      and denodo_properties (cached too)
+                One view-details request per view (about 1.3 s each), so a scope
+                is required:
+                    "<keyword>"                 views matching the keyword
+                    {"database": "<name>"}      every view in one database
+                    ["database.view", ...]      exactly these views
+                Both tables come from the same requests; denodo_properties is
+                stored in the cache and read with get_table("denodo_properties").
+                Views that could not be fetched are listed in failed_views.
+
+
+            Tables and columns
+            ------------------
+        """) + tables + "\n"
 
 
     def process_artifacts(self, **kwargs):
@@ -1842,16 +1824,11 @@ class Denodo(Webserver):
         return matches
 
 
-    def find_cell(self, query_object, row=False, **kwargs):
+    def find_cell(self, query_object, **kwargs):
         """
-        Cells equal to `query_object`, or (for strings) containing it,
-        case-insensitive.
-
-        `row` : bool, default False
-            False -> one result per matching cell, where value is the cell.
-            True -> one result per matching row, where value is a list of
-            the row's values and c_name is every column. dsi.search() uses
-            row=True.
+        Rows with a cell equal to `query_object`, or (for strings) containing
+        it, case-insensitive. One result per matching row: value is the list
+        of the row's values and c_name is every column.
         """
         is_str = isinstance(query_object, str)
         query_lower = query_object.lower() if is_str else None
@@ -1860,31 +1837,20 @@ class Denodo(Webserver):
         for name, table in self._cache.items():
             cols = list(table.keys())
             for row_num, values in enumerate(zip(*table.values())):
-                hit_cols = [
-                    col for col, cell in zip(cols, values)
-                    if cell == query_object
+                if not any(
+                    cell == query_object
                     or (is_str and isinstance(cell, str) and query_lower in cell.lower())
-                ]
-                if not hit_cols:
+                    for cell in values
+                ):
                     continue
 
-                if row:
-                    val = self.ValueObject()
-                    val.t_name = name
-                    val.c_name = cols
-                    val.row_num = row_num
-                    val.value = list(values)
-                    val.type = "row"
-                    matches.append(val)
-                else:
-                    for col in hit_cols:
-                        val = self.ValueObject()
-                        val.t_name = name
-                        val.c_name = [col]
-                        val.row_num = row_num
-                        val.value = values[cols.index(col)]
-                        val.type = "cell"
-                        matches.append(val)
+                val = self.ValueObject()
+                val.t_name = name
+                val.c_name = cols
+                val.row_num = row_num
+                val.value = list(values)
+                val.type = "row"
+                matches.append(val)
         return matches
 
 
@@ -1988,22 +1954,46 @@ class Denodo(Webserver):
     # DSI Interface: Lifecycle / Read-only
     # ----------------------------------------------------------------------
     def close(self):
-        """Clear all loaded data; registered tables go back to empty."""
-        self._cache = OrderedDict(
-            (name, self._rows_to_table([], columns))
-            for name, columns in self.schemas.items()
-        )
+        """Clear all fetched data; the cache goes back to empty."""
+        self._cache = OrderedDict()
         self._view_map = {}
         self.failed_views = []
-        self._loaded = False
 
 
     def query_artifacts(self, query, **kwargs):
-        """**Not supported** - tables are in memory, there is no SQL engine."""
-        raise NotImplementedError(
-            "Denodo backend does not support SQL query(). "
-            "Use find(), search() or get_table() instead."
-        )
+        """
+        Fetch one table from the Data Catalog, or search the cached tables.
+
+        `query` : dict or str
+            dict -> tiered Data Catalog request (see get_schema()). Fills one
+            table, caches it and returns it as one DataFrame whose
+            attrs["table_name"] holds the table name.
+
+            str -> searches the cached tables only, no request is made. Returns
+            a list of ValueObjects: matching rows for plain text, or the rows
+            of a relational query such as "countEndorsements > 0".
+        """
+        if not (isinstance(query, dict) or (isinstance(query, str) and query.strip())):
+            raise ValueError(
+                "Input query must be a dictionary of parameters or a nonempty "
+                "string. See get_schema() for the supported queries."
+            )
+
+        if isinstance(query, str):
+            if not any(op in query for op in self.operators) and not re.search(r"\([^)]*\)", query):
+                matches = self.find_cell(query)
+            else:
+                column_name, relation = self.check_relational_query(query)
+                matches = self.find_relation(column_name, relation)
+
+            if not matches:
+                print(f"WARNING: No cached values matched the query: {query}")
+            return matches
+
+        table_name = self._fetch(dict(query))
+        df = self.get_table(table_name)
+        df.attrs["table_name"] = table_name
+        return df
 
 
     def ingest_artifacts(self, artifacts, **kwargs) -> None:

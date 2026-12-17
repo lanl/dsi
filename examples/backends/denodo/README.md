@@ -1,8 +1,8 @@
 # Denodo Backend for DSI
 
-A read-only backend for accessing a Denodo Data Catalog via its REST API. Metadata is retrieved and exposed as a DSI-compatible table: `denodo_search_results`.
+A read-only backend for accessing a Denodo Data Catalog via its REST API. Creating the backend only opens and validates the connection; each `dsi.query({...})` then fetches one DSI-compatible table (see **Tables**).
 
-Denodo is a data virtualization platform: it exposes tables from many underlying systems as *views* inside *virtual databases*, and its Data Catalog adds descriptions, tags, categories and custom properties on top of them. This backend sends one metadata search to the Data Catalog, normalizes the response, and exposes it as a DSI table with one row per view returned.
+Denodo is a data virtualization platform: it exposes tables from many underlying systems as *views* inside *virtual databases*, and its Data Catalog adds descriptions, tags, categories and custom properties on top of them. This backend sends metadata requests to the Data Catalog, normalizes the responses, and exposes them as DSI tables.
 
 Useful Denodo resources:
 
@@ -24,7 +24,7 @@ The backend uses one Data Catalog endpoint:
 - Main endpoint: `POST /search/metadata`
 - Connection check: `GET /home`
 
-The request body is built from the `params` you pass. Fields that are fixed by the backend:
+The request body is built from the query dict you pass to `dsi.query()`. Fields that are fixed by the backend:
 
 | Body field | Value | Why |
 |---|---|---|
@@ -67,7 +67,8 @@ from dsi.dsi import DSI
 
 CONFIG = Path(__file__).with_name("denodo_config.json")
 
-dsi = DSI(backend_name="Denodo", config=CONFIG, params={"views": True})
+dsi = DSI(backend_name="Denodo", config=CONFIG)
+dsi.query({"views": True}, collection=True)
 ```
 
 Use `Path(__file__).with_name(...)` rather than a bare filename: a relative
@@ -98,7 +99,7 @@ of a file.
 To store the six non-secret settings once:
 
 ```python
-from dsi.backends.denodo import save_config
+from dsi.backend.webserver.denodo import save_config
 
 save_config(base_url="https://<data-catalog-host>",
             client_id="...",
@@ -112,7 +113,7 @@ save_config(base_url="https://<data-catalog-host>",
 Check that a machine is ready:
 
 ```python
-from dsi.backends.denodo import Denodo
+from dsi.backend.webserver.denodo import Denodo
 
 print(Denodo(only_validate=True).validate_connection())   # True = configured and reachable
 ```
@@ -130,7 +131,7 @@ The backend uses the OAuth 2.0 authorization-code flow:
 To reuse a token you already have, pass it in and skip the browser entirely:
 
 ```python
-dsi = DSI(backend_name="Denodo", token="<access token>", params={"keywords": "..."})
+dsi = DSI(backend_name="Denodo", token="<access token>")
 ```
 
 Tokens expire (typically after an hour). A backend created with a token keeps that token: build a new backend rather than expecting a refresh.
@@ -139,16 +140,25 @@ Tokens expire (typically after an hour). A backend created with a token keeps th
 
 ## Quick Start
 
-### Initialize the Backend
+### Connect, then Query
+
+Creating the backend only logs in and validates the connection. Data is fetched
+by `dsi.query()` with a dictionary; each query fills one table and returns it.
 
 ```python
 from dsi.dsi import DSI
 
-dsi = DSI(
-    backend_name="Denodo",
-    params={"keywords": "CUI", "search_in": ["properties"], "match": "substring"}
+dsi = DSI(backend_name="Denodo")
+
+views_df = dsi.query(
+    {"keywords": "CUI", "search_in": ["properties"], "match": "substring"},
+    collection=True,
 )
+print(views_df.attrs["table_name"])   # denodo_search_results
 ```
+
+Without `collection=True`, `dsi.query()` prints the table instead of returning it.
+`print(dsi.schema())` lists every supported query and the table it fills.
 
 ### List Available Tables
 
@@ -173,17 +183,15 @@ dsi.close()
 
 ## Supported Search Parameters
 
-The backend supports flexible querying through a unified `params` interface.
+Every search is a dictionary passed to `dsi.query()`. The examples below show only the
+dictionary; run each one as `dsi.query({...}, collection=True)` on a connected backend.
 
 ### Keyword Search
 
 Search for text. An empty string returns the whole catalog:
 
 ```python
-dsi = DSI(
-    backend_name="Denodo",
-    params={"keywords": "waste"}
-)
+dsi.query({"keywords": "waste"}, collection=True)
 ```
 
 ### Choosing Where to Search
@@ -191,10 +199,7 @@ dsi = DSI(
 `search_in` selects which part of a view is searched. The same word gives different results in each scope:
 
 ```python
-dsi = DSI(
-    backend_name="Denodo",
-    params={"keywords": "area", "search_in": ["column_names"]}
-)
+dsi.query({"keywords": "area", "search_in": ["column_names"]}, collection=True)
 ```
 
 | `search_in` value | Searches |
@@ -210,7 +215,7 @@ dsi = DSI(
 Scopes can be combined; a view matches if it matches in any of them:
 
 ```python
-params={"keywords": "area", "search_in": ["name", "description"]}
+dsi.query({"keywords": "area", "search_in": ["name", "description"]}, collection=True)
 ```
 
 ### Choosing How to Match
@@ -218,10 +223,7 @@ params={"keywords": "area", "search_in": ["name", "description"]}
 `match` selects how the words in `keywords` are matched:
 
 ```python
-dsi = DSI(
-    backend_name="Denodo",
-    params={"keywords": "area type", "search_in": ["name"], "match": "all_words"}
-)
+dsi.query({"keywords": "area type", "search_in": ["name"], "match": "all_words"}, collection=True)
 ```
 
 | `match` value | Rule |
@@ -237,10 +239,7 @@ dsi = DSI(
 Restrict a search to views carrying particular categories or tags, by id:
 
 ```python
-dsi = DSI(
-    backend_name="Denodo",
-    params={"keywords": "", "categories": [80], "tags": [599]}
-)
+dsi.query({"keywords": "", "categories": [80], "tags": [599]}, collection=True)
 ```
 
 Ids come from the `categories` and `tags` columns of an earlier result, or from the Data Catalog UI.
@@ -250,30 +249,36 @@ Ids come from the `categories` and `tags` columns of an earlier result, or from 
 Without `limit`, every matching view is retrieved, paginating internally:
 
 ```python
-dsi = DSI(
-    backend_name="Denodo",
-    params={"keywords": "area", "limit": 25}
-)
+dsi.query({"keywords": "area", "limit": 25}, collection=True)
 ```
 
-### Multiple Independent Queries
+### Running Several Queries
 
-Run several queries and combine the results. Rows are deduplicated by `(database_name, name)`:
+Each query replaces the table it fills, so a second search does not add to the first.
+To keep several results, take each one as a DataFrame and combine them with pandas.
+Rows within one search are deduplicated by `(database_name, name)`:
 
 ```python
-dsi = DSI(
-    backend_name="Denodo",
-    params=[
-        # Query 1: views whose name mentions area
-        {"keywords": "area", "search_in": ["name"]},
+import pandas as pd
 
-        # Query 2: views carrying CUI in a custom property value
-        {"keywords": "CUI", "search_in": ["properties"], "match": "substring"},
+queries = [
+    {"keywords": "area", "search_in": ["name"]},
+    {"keywords": "CUI", "search_in": ["properties"], "match": "substring"},
+    {"keywords": "date", "search_in": ["column_names"], "limit": 10},
+]
+combined = pd.concat([dsi.query(q, collection=True) for q in queries])
+combined = combined.drop_duplicates(subset=["database_name", "name"])
+```
 
-        # Query 3: views with a column about dates
-        {"keywords": "date", "search_in": ["column_names"], "limit": 10}
-    ]
-)
+### Searching What Is Already Loaded
+
+A string instead of a dictionary searches the tables already fetched, without a
+request: plain text returns the matching rows, and a condition on one column
+works like `find()`:
+
+```python
+dsi.query("waste")                # rows containing "waste" in any cell
+dsi.query("ranking > 5")          # rows of the table that has a ranking column
 ```
 
 ---
@@ -306,13 +311,11 @@ The backend returns five DSI tables:
 4. **denodo_columns** - One row per column of a view
 5. **denodo_properties** - One row per custom property of a view
 
-Which ones fill depends on `params`: a search fills the first, `{"databases": [...]}` the second, `{"views": True}` the third, and `{"columns": <scope>}` fills the last two together. All five always exist with all their columns, even when empty.
+Each `dsi.query({...})` fills one of them: a search fills the first, `{"databases": [...]}` the second, `{"views": True}` the third, and `{"columns": <scope>}` the fourth. `{"columns": ...}` returns `denodo_columns`; `denodo_properties` comes from the same requests and is cached alongside it, so read it with `dsi.get_table("denodo_properties", collection=True)`. Only fetched tables are listed, but `get_table()` returns an empty table with all its columns for one that has not been fetched yet.
 
 The first three are cheap - a few dozen requests at most. **The last two cost one request per view**, so they take a required scope rather than a default. See *Cost* under the `denodo_columns` section.
 
 `denodo_search_results` and `denodo_views` come from the same endpoint but answer different questions. The search table is a **snapshot of one query** and keeps the API's own field names, including columns that only mean something for that query. `denodo_views` is a **catalogue**: stable column names, no query-relative fields, and one row per view regardless of what was searched for.
-
-Tables for columns and custom properties, which need the Data Catalog's view-details endpoint, are planned.
 
 ---
 
@@ -354,7 +357,7 @@ print(views_df[["name", "database_name", "categories", "tags"]])
 The `denodo_databases` table contains one row per database, keyed by `db_name`. Building it takes **two requests** no matter how many databases exist: one for the databases and their descriptions, one for the view counts.
 
 ```python
-dsi = DSI(backend_name="Denodo", params={"databases": []})
+dsi.query({"databases": []}, collection=True)
 dsi.display("denodo_databases")
 ```
 
@@ -380,7 +383,7 @@ staging       | None                  |          16 |         1 |          4 | 2
 **One database in particular:**
 
 ```python
-dsi = DSI(backend_name="Denodo", params={"databases": ["reference"]})
+dsi.query({"databases": ["reference"]}, collection=True)
 ```
 
 A name that is not one of your databases raises before any metadata is fetched, so a typo fails fast rather than part way through a load.
@@ -399,7 +402,7 @@ A name that is not one of your databases raises before any metadata is fetched, 
 The `denodo_views` table contains one row per view, keyed by `(db_name, view_name)`. It is built from the search endpoint rather than from one metadata call per view, so the whole catalogue arrives in a few dozen requests instead of thousands.
 
 ```python
-dsi = DSI(backend_name="Denodo", params={"views": True})
+dsi.query({"views": True}, collection=True)
 dsi.display("denodo_views", num_rows=5,
             display_cols=["view_name", "db_name", "categories", "documentation_url"])
 ```
@@ -429,7 +432,7 @@ shipment_status | staging   | Logistics         | https://docs.example.org/shipm
 **Narrow it to one subject area:**
 
 ```python
-dsi = DSI(backend_name="Denodo", params={"views": "weather"})
+dsi.query({"views": "weather"}, collection=True)
 ```
 
 **Notes on the columns:**
@@ -447,7 +450,7 @@ dsi = DSI(backend_name="Denodo", params={"views": "weather"})
 One row per column of a view, keyed by `(db_name, view_name, column_name)`.
 
 ```python
-dsi = DSI(backend_name="Denodo", params={"columns": "your_keyword"})
+dsi.query({"columns": "your_keyword"}, collection=True)   # returns denodo_columns
 dsi.display("denodo_columns")
 ```
 
@@ -491,7 +494,7 @@ This is a **long EAV table**: the property set changes without a schema migratio
 properties are rows rather than columns.
 
 ```python
-dsi = DSI(backend_name="Denodo", params={"columns": "your_keyword"})
+dsi.query({"columns": "your_keyword"}, collection=True)   # also caches denodo_properties
 dsi.display("denodo_properties")
 ```
 
@@ -560,7 +563,7 @@ Fetching details for 98 view(s), about 2 minutes...
 A view whose details cannot be fetched is reported in that summary and recorded for later:
 
 ```python
-dsi.main_backend_obj.failed_views    # [(db_name, view_name), ...]
+dsi.loaded_backend.failed_views    # [(db_name, view_name), ...]
 ```
 
 The harvest stops early if many requests fail in a row, since that means something systemic
@@ -601,26 +604,9 @@ dsi.list()
 Table: denodo_search_results
   - num of columns: 17
   - num of rows: 350
-
-Table: denodo_databases
-  - num of columns: 7
-  - num of rows: 0
-
-Table: denodo_views
-  - num of columns: 10
-  - num of rows: 0
-
-Table: denodo_columns
-  - num of columns: 8
-  - num of rows: 0
-
-Table: denodo_properties
-  - num of columns: 6
-  - num of rows: 0
 ```
 
-Every registered table is listed whether or not it holds rows. Here a search was run, so
-the other two are registered but empty.
+Only the tables fetched so far are listed. Here one search was run, so there is one table.
 
 ### View Backend Summary
 
@@ -669,82 +655,16 @@ ranking                  | INT64  | 1      | 6                             | 6  
 - **Numeric columns get `avg` and `std_dev`.** For `id` they are meaningless — it is a
   surrogate key — but for `countWarnings` or `ranking` they summarise the result set.
 
-### View Table Schema
+### View the Query Guide
 
 ```python
-print(dsi.schema())     # takes no table name; returns this backend's schema
+print(dsi.schema())     # every supported query, the table it fills, and its columns
 ```
 
-**Output:**
-```sql
-CREATE TABLE denodo_search_results (
-    name TEXT,
-    database_name TEXT,
-    id INTEGER,
-    database_id INTEGER,
-    description TEXT,
-    descriptionType TEXT,
-    categories TEXT,
-    tags TEXT,
-    lastModificationVdpData TEXT,
-    lastModificationIsstData TEXT,
-    matchedFields INTEGER,
-    matchedCustomProperties INTEGER,
-    matchedFieldsTagged INTEGER,
-    countEndorsements INTEGER,
-    countWarnings INTEGER,
-    countDeprecations INTEGER,
-    ranking INTEGER
-);
-
-CREATE TABLE denodo_databases (
-    db_name TEXT,
-    description TEXT,
-    database_id INTEGER,
-    server_id INTEGER,
-    view_count INTEGER,
-    fetched_at TEXT,
-    source_env TEXT
-);
-
-CREATE TABLE denodo_views (
-    view_name TEXT,
-    db_name TEXT,
-    description TEXT,
-    documentation_url TEXT,
-    categories TEXT,
-    tags TEXT,
-    element_id INTEGER,
-    last_modified_at TEXT,
-    fetched_at TEXT,
-    source_env TEXT
-);
-
-CREATE TABLE denodo_columns (
-    view_name TEXT,
-    db_name TEXT,
-    column_name TEXT,
-    ordinal_position INTEGER,
-    data_type TEXT,
-    description TEXT,
-    fetched_at TEXT,
-    source_env TEXT
-);
-
-CREATE TABLE denodo_properties (
-    view_name TEXT,
-    db_name TEXT,
-    property_name TEXT,
-    property_value TEXT,
-    fetched_at TEXT,
-    source_env TEXT
-);
-```
-
-Types are inferred from the first non-null value in each column, so a column that is
-empty for the whole result set is reported as `TEXT`. A table that was never filled
-therefore reports every column as `TEXT`: run `params={"databases": []}` and the three
-numeric columns above become `INTEGER`.
+The guide is available right after connecting, before any query. It lists the
+dictionary keys for each tier (`keywords`, `databases`, `views`, `columns`), what
+each query returns, how string queries search the cache, and the columns of every
+table.
 
 ### Retrieve a Table
 
@@ -818,9 +738,10 @@ Convert read-only Denodo data to a local database:
 
 ```python
 # Query from Denodo
-dsi = DSI(
-    backend_name="Denodo",
-    params={"keywords": "CUI", "search_in": ["properties"], "match": "substring"}
+dsi = DSI(backend_name="Denodo")
+dsi.query(
+    {"keywords": "CUI", "search_in": ["properties"], "match": "substring"},
+    collection=True,
 )
 
 # Process the result into a local SQLite database
@@ -836,7 +757,7 @@ local_dsi = DSI(
     filename="denodo_cui.db"
 )
 
-# Query the local database with SQL (not supported in the Denodo backend)
+# Query the local database with SQL (the Denodo backend has no SQL engine)
 rows = local_dsi.query(
     "SELECT name, database_name FROM denodo_search_results "
     "WHERE tags LIKE '%Reference%' ORDER BY name",
@@ -890,12 +811,13 @@ The following example scripts demonstrate common workflows with the Denodo backe
 
 ### 1. load_basic.py
 
-Initialize the Denodo backend with a property search and inspect what was loaded.
+Connect to the Denodo backend, run a property search, and inspect what was loaded.
 
+- Connect with `DSI(backend_name="Denodo")`, then fetch with `dsi.query({...}, collection=True)`
 - Basic query with the `keywords`, `search_in` and `match` parameters
 - Use `list()` to see the loaded table and its size
 - Use `summary()` to view per-column statistics
-- Use `schema()` to see the table as a `CREATE TABLE` statement
+- Use `schema()` to print the query guide
 - Introduction to the `denodo_search_results` table
 
 **Note:** this script authenticates from scratch. The first run opens a browser window to log in,
@@ -908,6 +830,8 @@ Opening browser for login...
 After logging in, paste the full redirect URL here: ...
 Created an instance of DSI with the Denodo read-only backend
 
+Fetched 350 rows into denodo_search_results
+
 Table List:
 
 Table: denodo_search_results
@@ -917,12 +841,10 @@ Table: denodo_search_results
 Table Summary:
 ... one row per column, see "View Backend Summary" below ...
 
-Schema:
-CREATE TABLE denodo_search_results (
-    name TEXT,
-    database_name TEXT,
-    ...
-);
+Query guide:
+Denodo webserver query guide
+============================
+...
 Closing this instance of DSI()
 ```
 
@@ -935,7 +857,7 @@ Explore the two parameters that shape every query: where to search, and how to m
 - All five `search_in` scopes on the same word, with the count each returns
 - The three `match` modes on a two-word phrase, showing substring vs AND vs OR
 - An empty `keywords` value to return the whole catalog
-- Authenticate once and reuse the token across queries, instead of logging in each time
+- Connect once and run every query on the same backend, instead of logging in each time
 - Shows why `match="substring"` is needed for exact-phrase searches
 
 **Scopes:** `name`, `description`, `properties`, `column_names`, `column_descriptions`
@@ -1028,10 +950,10 @@ Convert a live search result into a local SQLite database for offline analysis.
 
 Load the database table: one row per database in the Data Catalog.
 
-- Pass `params={"databases": []}` for every database you can see
+- Run `dsi.query({"databases": []}, collection=True)` for every database you can see
 - Summarize and display the table
 - Two requests regardless of how many databases exist
-- A named subset with `params={"databases": ["your_database"]}`
+- A named subset with `{"databases": ["your_database"]}`
 - An unknown name is rejected before any metadata is fetched
 
 **Note:** this is a different path from the search examples — it calls no search endpoint, and the search table stays empty.
@@ -1042,10 +964,10 @@ Load the database table: one row per database in the Data Catalog.
 
 Load the view table: one row per view in the Data Catalog.
 
-- Pass `params={"views": True}` for the whole catalogue
+- Run `dsi.query({"views": True}, collection=True)` for the whole catalogue
 - Summarize the table, then display selected columns
 - Count how many views carry a documentation link
-- Narrow it with `params={"views": "your_keyword"}`
+- Narrow it with `{"views": "your_keyword"}`
 
 **Note:** this uses the same endpoint as the search examples, so the cost is a few dozen requests for the whole catalogue rather than one call per view. The trade-off is that column-level schema and custom properties are not included.
 
@@ -1056,7 +978,8 @@ Load the view table: one row per view in the Data Catalog.
 Load the column and property tables for a chosen set of views.
 
 - Pass a scope: a keyword, `{"database": "..."}`, or a list of `"database.view"` names
-- Summarize both tables, which come from one harvest
+- The query returns `denodo_columns`; `denodo_properties` comes from the same harvest and is already cached
+- Summarize both tables
 - Count how many columns carry a description
 - Read `failed_views` for anything that could not be fetched
 
@@ -1069,9 +992,10 @@ matches nothing on purpose.
 ## Notes
 
 - The backend is **metadata-first** and **read-only**
+- Creating the backend fetches nothing; each dictionary passed to `dsi.query()` fetches one table, and a string searches what is already loaded
 - One search is one `POST /search/metadata`; no other endpoint is called
 - Large result sets are paginated internally, and the row count is checked against the server's own total
-- Five tables today: `denodo_search_results`, `denodo_databases`, `denodo_views`, `denodo_columns` and `denodo_properties`; which ones fill depends on `params`
+- Five tables today: `denodo_search_results`, `denodo_databases`, `denodo_views`, `denodo_columns` and `denodo_properties`; which ones fill depends on the queries you run
 - The first three are cheap; `denodo_columns` and `denodo_properties` cost one request per view and therefore take a required scope
 - `denodo_columns` is keyed by `(db_name, view_name, column_name)` and `denodo_properties` by `(db_name, view_name, property_name)`
 - `database` and `view` are retired and raise with a pointer to `views` / `columns`
@@ -1080,7 +1004,7 @@ matches nothing on purpose.
 - A database is identified by `db_name`; its numeric `database_id` comes from Denodo and differs between environments
 - `denodo_databases` carries provenance (`fetched_at`, `source_env`); `denodo_search_results` does not yet
 - A view is identified by `(database_name, name)`; the numeric `id` differs between environments and must not be reused across them
-- Multi-query support deduplicates results by `(database_name, name)`
+- A query replaces the table it fills; rows within one search are deduplicated by `(database_name, name)`
 - Empty result sets return an empty table with all columns present (no errors)
 - Results are permission-scoped: the token identifies you, so two users may legitimately see different views
 
@@ -1091,7 +1015,7 @@ matches nothing on purpose.
 ### Nothing is configured
 
 ```python
-from dsi.backends.denodo import Denodo
+from dsi.backend.webserver.denodo import Denodo
 probe = Denodo(only_validate=True)
 print(probe.validate_connection())   # False
 print(probe.validate_error_msg)      # says what is missing
@@ -1105,19 +1029,19 @@ The token has expired or lacks the required scope. Build the backend again to re
 
 ### A browser window opens when you did not expect it
 
-Any `DSI(backend_name="Denodo", ...)` without `token=` starts the OAuth flow. In a loop, authenticate once and reuse the token:
+Any `DSI(backend_name="Denodo", ...)` without `token=` starts the OAuth flow. Connect once and run every query on that backend; if you do need a second backend, reuse the token:
 
 ```python
-first = DSI(backend_name="Denodo", params={"keywords": "area"})
-token = first.main_backend_obj.token
-# ... pass token=token to every later DSI(...)
+dsi = DSI(backend_name="Denodo")
+token = dsi.loaded_backend.token
+# ... pass token=token to any later DSI(...)
 ```
 
 ### Empty results
 
 ```python
-dsi.list()
-# Output: denodo_search_results: (0 rows, 17 cols)
+df = dsi.query({"keywords": "something rare"}, collection=True)
+print(len(df))   # 0 -- the table still has all 17 columns
 ```
 
 Try:
@@ -1126,9 +1050,11 @@ Try:
 - Switching `match` to `any_words`
 - Checking that category and tag ids exist
 
-### `query()` raises NotImplementedError
+### `query()` with SQL
 
-The Denodo backend holds in-memory tables, not SQL. Use `find()` and `search()`, or save a snapshot with `process()` and query that.
+The Denodo backend holds in-memory tables, not SQL. `dsi.query()` takes a dictionary
+(fetch) or a plain string (search what is loaded), not a `SELECT` statement. For SQL,
+save a snapshot with `process()` and query that.
 
 ---
 
@@ -1136,7 +1062,7 @@ The Denodo backend holds in-memory tables, not SQL. Use `find()` and `search()`,
 
 - Narrow the scope: searching one `search_in` value is faster than several
 - Use `limit` when exploring, and drop it when you need the complete result
-- Authenticate once and reuse the token across queries
+- Connect once and run every query on the same backend
 - Cache results locally using `process()` for repeated analysis
 - Use `display_cols` in `display()` to keep output readable
 - Filter DataFrames after retrieval for conditions `find()` does not express

@@ -12,11 +12,13 @@ from dsi.dsi import DSI
 
 def main():
     # Three ways to scope it. A keyword is the usual one.
-    dsi = DSI(backend_name="Denodo", params={"columns": "your_keyword"})
+    dsi = DSI(backend_name="Denodo")
+    dsi.query({"columns": "your_keyword"}, collection=True)
+    #   dsi.query({"columns": {"database": "your_database"}}, collection=True)
+    #   dsi.query({"columns": ["your_database.your_view"]}, collection=True)
 
-
-    #   params={"columns": {"database": "your_database"}}
-    #   params={"columns": ["your_database.your_view"]}
+    # The query returns denodo_columns; denodo_properties comes from the same
+    # requests and is already cached, so both tables are read below.
 
     print("\nColumns:")
     dsi.summary("denodo_columns")

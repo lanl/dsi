@@ -7,7 +7,7 @@ no browser. This follows the pattern in test_rcsbpdb.py.
 
 Run from the repository root with:
 
-    python -m pytest dsi/backends/tests/test_denodo.py -v
+    python -m pytest dsi/backend/tests/test_denodo.py -v
 
 There are deliberately no tests against a real Data Catalog: they would need an
 interactive OAuth login, which cannot run unattended. The example scripts in
@@ -140,9 +140,17 @@ def clear_requests():
     REQUESTS.clear()
 
 
+def new_backend():
+    """A connected backend with an empty cache: no network, no OAuth."""
+    return Denodo(url="https://example.org", token="test-token")
+
+
 def make_backend(**params):
-    """A loaded backend: no network, no OAuth."""
-    return Denodo(url="https://example.org", token="test-token", params=params)
+    """A backend with one dictionary query already run."""
+    backend = new_backend()
+    if params:
+        backend.query_artifacts(params)
+    return backend
 
 
 @pytest.fixture(scope="module")
@@ -187,10 +195,22 @@ def test_flatten_hit_empty_lists_become_none():
     assert row["tags"] is None
 
 
-def test_initialization(backend):
-    assert backend._loaded is True
-    assert "denodo_search_results" in backend._cache
-    assert list(backend.schemas) == EXPECTED_TABLES
+def test_initialization_fetches_nothing():
+    """Init only validates the connection; the cache starts empty."""
+    d = new_backend()
+
+    assert REQUESTS == []
+    assert list(d._cache) == []
+    assert list(d.schemas) == EXPECTED_TABLES
+
+
+def test_params_at_init_are_refused():
+    """DSI() always passes params; a non-empty one must not be silently dropped."""
+    with pytest.raises(ValueError, match="query_artifacts"):
+        Denodo(url="https://example.org", token="t", params={"keywords": "x"})
+
+    assert REQUESTS == []
+    Denodo(url="https://example.org", token="t", params={})   # DSI's default is fine
 
 
 
@@ -259,15 +279,14 @@ def test_categories_and_tags_are_passed_through():
 ])
 
 def test_invalid_parameter_values_are_rejected(params):
-    """__init__ wraps load failures, so the ValueError arrives as RuntimeError."""
-    with pytest.raises(RuntimeError) as excinfo:
+    with pytest.raises(ValueError) as excinfo:
         make_backend(**params)
 
     assert "Valid:" in str(excinfo.value)
 
 def test_unknown_parameter_is_rejected_with_a_suggestion():
     """A typo must fail loudly, not fall through to a whole-catalog search."""
-    with pytest.raises(RuntimeError) as err:
+    with pytest.raises(ValueError) as err:
         make_backend(veiws=True)
 
     message = str(err.value)
@@ -276,21 +295,18 @@ def test_unknown_parameter_is_rejected_with_a_suggestion():
 
 
 def test_unknown_parameter_is_caught_before_any_request():
-    """Validation runs before the loop, so no query in the list is executed."""
-    with pytest.raises(RuntimeError):
-        Denodo(url="https://example.org", token="t",
-               params=[{"keywords": "a"}, {"nonsense": 1}])
+    """Validation runs first, so a typo never reaches the network."""
+    with pytest.raises(ValueError):
+        make_backend(keywords="a", nonsense=1)
 
     assert REQUESTS == []
 
 
 
-def test_duplicate_views_are_removed_across_queries():
-    d = Denodo(
-        url="https://example.org",
-        token="test-token",
-        params=[{"keywords": "a"}, {"keywords": "b"}],
-    )
+def test_a_second_query_replaces_the_table():
+    """Each query replaces its table, so repeating a search never doubles it."""
+    d = make_backend(keywords="a")
+    d.query_artifacts({"keywords": "b"})
     df = d.get_table("denodo_search_results")
     pairs = list(zip(df["database_name"], df["name"]))
 
@@ -324,16 +340,22 @@ def test_empty_result_still_has_every_column():
 
 
 def test_list_and_num_tables(backend):
-    assert backend.list(collection=True) == list(backend.schemas)
-    assert backend.num_tables() == len(backend.schemas)
+    """Only fetched tables are listed."""
+    assert backend.list(collection=True) == ["denodo_search_results"]
+    assert backend.num_tables() == 1
 
 
-def test_get_schema(backend):
-    schema = backend.get_schema()
+def test_get_schema_describes_every_query_before_any_fetch():
+    """A text guide to the query inputs, available right after init."""
+    schema = new_backend().get_schema()
 
-    assert "CREATE TABLE denodo_search_results" in schema
-    assert "name TEXT" in schema
-    assert "id INTEGER" in schema
+    assert isinstance(schema, str)
+    for key in ('"keywords"', '"databases"', '"views"', '"columns"',
+                'attrs["table_name"]'):
+        assert key in schema
+    for name in EXPECTED_TABLES:
+        assert name in schema
+    assert REQUESTS == []
 
 
 def test_summary_is_one_row_per_column(backend):
@@ -345,7 +367,7 @@ def test_summary_is_one_row_per_column(backend):
     assert len(summary) == len(Denodo.SEARCH_SCHEMA)
 
     all_tables = backend.summary()
-    assert all_tables[0] == EXPECTED_TABLES
+    assert all_tables[0] == ["denodo_search_results"]
 
 
 def test_display_sets_max_rows(backend):
@@ -376,9 +398,9 @@ def test_find_table_column_cell(backend):
     assert backend.find_cell("sample_area_type")
 
 
-def test_find_cell_row_mode_shape(backend):
+def test_find_cell_always_returns_whole_rows(backend):
     """dsi.search() builds pd.DataFrame([val.value], columns=val.c_name)."""
-    hits = backend.find_cell("sample_area_type", row=True)
+    hits = backend.find_cell("sample_area_type")
 
     assert hits
     val = hits[0]
@@ -423,8 +445,9 @@ def test_read_only():
     with pytest.raises(NotImplementedError):
         d.ingest_artifacts({})
 
-    with pytest.raises(NotImplementedError):
-        d.query_artifacts("SELECT 1")
+    for bad in (123, "", "   ", None):
+        with pytest.raises(ValueError):
+            d.query_artifacts(bad)
 
 
 def test_close_resets_state():
@@ -433,7 +456,7 @@ def test_close_resets_state():
 
     d.close()
 
-    assert d._loaded is False
+    assert list(d._cache) == []
     assert d.get_table("denodo_search_results").shape == (0, len(Denodo.SEARCH_SCHEMA))
 
 
@@ -573,7 +596,7 @@ def test_databases_can_be_restricted_to_a_subset():
 
 def test_unknown_database_is_rejected_before_any_fetch():
     """An unknown name must not reach the API, which answers 500, not 404."""
-    with pytest.raises(RuntimeError) as err:
+    with pytest.raises(ValueError) as err:
         make_backend(databases=["db_a", "nope"])
     assert "nope" in str(err.value)
 
@@ -822,7 +845,7 @@ def test_extract_tables_survives_null_schema_and_property_maps():
 @pytest.mark.parametrize("params", [{"view": "v", "database": "d"}, {"database": "d"}])
 def test_retired_params_raise_with_a_pointer(params):
     """'view' and 'database' were documented once, so they name their successors."""
-    with pytest.raises(RuntimeError, match="no longer supported"):
+    with pytest.raises(ValueError, match="no longer supported"):
         make_backend(**params)
 
 
@@ -881,4 +904,71 @@ def test_config_kwarg_overrides_the_default_file(monkeypatch, tmp_path):
     assert backend.base_url == "https://from-the-file.org"
 
 
+# =============================================================================
+# 11) query_artifacts(): dictionary fetches and string searches
+# =============================================================================
 
+def test_dict_query_returns_one_dataframe_named_in_attrs():
+    d = new_backend()
+    df = d.query_artifacts({"keywords": "test", "limit": 5})
+
+    assert isinstance(df, pd.DataFrame)
+    assert df.attrs["table_name"] == "denodo_search_results"
+    assert list(df.columns) == Denodo.SEARCH_SCHEMA
+    assert len(df) == 5
+    assert d.list(collection=True) == ["denodo_search_results"]
+
+
+def test_each_tier_one_query_fills_its_own_table():
+    d = new_backend()
+
+    assert d.query_artifacts({"databases": []}).attrs["table_name"] == "denodo_databases"
+    assert d.query_artifacts({"views": True}).attrs["table_name"] == "denodo_views"
+    assert d.list(collection=True) == ["denodo_databases", "denodo_views"]
+
+
+def test_columns_query_returns_columns_and_caches_properties(monkeypatch):
+    """Tier 2 returns denodo_columns; denodo_properties comes from the same calls."""
+    monkeypatch.setattr(Denodo, "_get_view_details", lambda self, v, d: FAKE_DETAIL)
+    d = new_backend()
+
+    df = d.query_artifacts({"columns": ["demo_db.demo_view"]})
+
+    assert df.attrs["table_name"] == "denodo_columns"
+    assert df["column_name"].tolist() == ["id", "label"]
+    assert d.get_table("denodo_properties")["property_name"].tolist() == [
+        "Details/Business Unit:", "Details/Data Owner",
+    ]
+    assert d.list(collection=True) == ["denodo_columns", "denodo_properties"]
+
+
+def test_string_query_searches_the_cache_without_requests(backend):
+    REQUESTS.clear()
+    hits = backend.query_artifacts("sample_area_type")
+
+    assert hits and all(h.type == "row" for h in hits)
+    assert REQUESTS == []
+
+
+def test_relational_string_query(backend):
+    hits = backend.query_artifacts("ranking > 5")
+
+    assert hits and all(h.type == "relation" for h in hits)
+    assert all(h.value[h.c_name.index("ranking")] > 5 for h in hits)
+
+
+def test_string_query_with_no_match_warns(backend, capsys):
+    assert backend.query_artifacts("no-such-value-anywhere") == []
+    assert "WARNING" in capsys.readouterr().out
+
+
+def test_dsi_query_returns_the_fetched_table():
+    """The user path: DSI() connects, dsi.query({...}) fetches through query_artifacts."""
+    from dsi.dsi import DSI
+
+    d = DSI(backend_name="Denodo", url="https://example.org", token="test-token")
+    df = d.query({"keywords": "test", "limit": 3}, collection=True)
+
+    assert isinstance(df, pd.DataFrame)
+    assert len(df) == 3
+    assert df.attrs["table_name"] == "denodo_search_results"
