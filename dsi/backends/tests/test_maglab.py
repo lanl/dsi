@@ -8,7 +8,6 @@ Mirrors structure of test_osti.py
 import pytest
 import pandas as pd
 from collections import OrderedDict
-from copy import deepcopy
 from unittest.mock import patch
 from dsi.backends.maglab import Maglab
 

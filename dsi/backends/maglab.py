@@ -9,7 +9,6 @@ tables: datasets, files and relationships.
 from collections import OrderedDict
 from urllib.parse import urlparse
 
-import numpy as np
 import pandas as pd
 import requests
 import urllib3
