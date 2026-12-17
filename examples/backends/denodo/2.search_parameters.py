@@ -17,7 +17,7 @@ def main():
     # The first query authenticates; keep its token for the rest
     first = DSI(backend_name="Denodo",
                 params={"keywords": "area", "search_in": ["name"]})
-    token = first.main_backend_obj.token
+    token = first.loaded_backend.token
     print(f"\nsearch_in=['name']                 'area' -> {row_count(first)} views")
     first.close()
 

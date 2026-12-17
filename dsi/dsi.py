@@ -165,7 +165,7 @@ class DSI:
         except Exception as e:
             self.t._prefix_error(e, 'DSI() ERROR')
             raise
-        self.main_backend_obj = self.t.loaded_backend
+        self.loaded_backend = self.t.loaded_backend
 
         if self.read_only_flag:
             msg = f"Created an instance of DSI with the {backend_name} read-only backend"
@@ -216,7 +216,7 @@ class DSI:
         """
         if filename:
             if self.read_only_flag:
-                backend_name = self.main_backend_obj.__class__.__name__
+                backend_name = self.loaded_backend.__class__.__name__
                 raise RuntimeError(f"schema() ERROR: {backend_name} is a read-only backend. A relational schema cannot be added.")
             
             if not os.path.exists(filename):
@@ -238,7 +238,7 @@ class DSI:
                 self._discard_pending()
                 raise ValueError(f"schema() ERROR: {filename} does not define any primary or foreign key relations.")
 
-            existing = set(self.list(True)) if self.t.valid_backend(self.main_backend_obj) else set()
+            existing = set(self.list(True)) if self.t.valid_backend(self.loaded_backend) else set()
             if {name.replace(' ', '_').replace('-', '_') for name in all_schema_tables} <= existing:
                 try:
                     self.t.ingest()
@@ -389,7 +389,7 @@ class DSI:
             Recommended when the input file contains a single table for the `CSV`, `Parquet`, `JSON`, `VTK`, or `Ensemble` reader.
         """
         if self.read_only_flag:
-            backend_name = self.main_backend_obj.__class__.__name__
+            backend_name = self.loaded_backend.__class__.__name__
             raise RuntimeError(f"read() ERROR: {backend_name} is a read-only backend. Data cannot be ingested.")
         if not reader_name:
             raise RuntimeError("read() ERROR: 'reader_name' is required. View eligible readers with `list_readers()`")
@@ -491,10 +491,10 @@ class DSI:
         """
         if self.schema_read:
             raise RuntimeError("query() ERROR: Cannot query() until all associated data is loaded after a complex schema")
-        if not self.t.valid_backend(self.main_backend_obj):
+        if not self.t.valid_backend(self.loaded_backend):
             raise RuntimeError("query() ERROR: Cannot query() on an empty backend. Please ensure there is data in it.")
         if self.read_only_flag and update:
-            backend_name = self.main_backend_obj.__class__.__name__
+            backend_name = self.loaded_backend.__class__.__name__
             raise RuntimeError(f"query() ERROR: {backend_name} is a read-only backend. Data cannot be updated.")
 
         try:
@@ -551,11 +551,10 @@ class DSI:
 
                 if not collection:
                     print(f'\nTable: {table_name}')
-                    if output_df is not None:
-                        self.t.table_print_helper(output_df.columns.tolist(), output_df.values.tolist(), output_df.shape[0])
+                    self.t.table_print_helper(output_df.columns.tolist(), output_df.values.tolist(), output_df.shape[0])
                     print()
                 else:
-                    if update and output_df is not None:
+                    if update:
                         output_df.insert(0, "dsi_row_index", row_list)
                         output_df.insert(0, "dsi_table_name", table_name)
                         first_msg = "Note: Output includes 2 'dsi_' columns required for dsi.update(). DO NOT modify if updating;"
@@ -566,7 +565,7 @@ class DSI:
             elif query_data[0].type in ["row", "cell"]:
                 if not collection:
                     print()
-                    for val in query_data or []:
+                    for val in query_data:
                         print(f"Table: {val.t_name}")
                         print(f"  - Columns: {val.c_name}")
                         print(f"  - Row Number: {val.row_num}")
@@ -612,10 +611,10 @@ class DSI:
         """
         if self.schema_read:
             raise RuntimeError("get_table() ERROR: Cannot get a table of data until all associated data is loaded after a complex schema")
-        if not self.t.valid_backend(self.main_backend_obj):
+        if not self.t.valid_backend(self.loaded_backend):
             raise RuntimeError("get_table() ERROR: Cannot get a table of data from an empty backend. Please ensure there is data in it.")
         if self.read_only_flag and update:
-            backend_name = self.main_backend_obj.__class__.__name__
+            backend_name = self.loaded_backend.__class__.__name__
             raise RuntimeError(f"get_table() ERROR: {backend_name} is a read-only backend. Data cannot be updated.")
         
         try:
@@ -678,10 +677,11 @@ class DSI:
         """
         if self.schema_read:
             raise RuntimeError("ERROR: Cannot find() until all associated data is loaded after a complex schema")
-        if not self.t.valid_backend(self.main_backend_obj):
+        if not self.t.valid_backend(self.loaded_backend):
             raise RuntimeError("ERROR: Cannot find() on an empty backend. Please ensure there is data in it.")
         if self.read_only_flag and collection and update:
-            print("find() WARNING: The returned collection object will include extra DSI metadata columns")
+            backend_name = self.loaded_backend.__class__.__name__
+            raise RuntimeError(f"find() ERROR: {backend_name} is a read-only backend. Data cannot be updated.")
         
         query = query.replace("\\'", "'") if isinstance(query, str) and "\\'" in query else query
         query = query.replace('\\"', '"') if isinstance(query, str) and '\\"' in query else query
@@ -766,14 +766,15 @@ class DSI:
         """
         if self.schema_read:
             raise RuntimeError("ERROR: Cannot search() until all associated data is loaded after a complex schema")
-        if not self.t.valid_backend(self.main_backend_obj):
+        if not self.t.valid_backend(self.loaded_backend):
             raise RuntimeError("ERROR: Cannot search() on an empty backend. Please ensure there is data in it.")
+        query = str(query)
         query = query.replace("\\'", "'") if isinstance(query, str) and "\\'" in query else query
         query = query.replace('\\"', '"') if isinstance(query, str) and '\\"' in query else query
 
-        val = f"'{query}'" if isinstance(query, str) else query
-        msg = f"Searching for all instances of {val} in the active backend"
-        logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
+        # val = f"'{query}'" if isinstance(query, str) else query
+        # msg = f"Searching for all instances of {val} in the active backend"
+        # logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
 
         return self.query(query, collection)
 
@@ -829,12 +830,12 @@ class DSI:
         - NOTE: If update() affects a user-defined primary key column, row order may change upon reinsertion.
         """
         if self.read_only_flag:
-            backend_name = self.main_backend_obj.__class__.__name__
+            backend_name = self.loaded_backend.__class__.__name__
             raise RuntimeError(f"update() ERROR: {backend_name} is a read-only backend. Data cannot be updated.")
         
         if self.schema_read:
             raise RuntimeError("update() ERROR: Cannot update() until all associated data is loaded after a complex schema")
-        if not self.t.valid_backend(self.main_backend_obj):
+        if not self.t.valid_backend(self.loaded_backend):
             raise RuntimeError("update() ERROR: Cannot update() an empty backend. Please ensure there is data in it.")
 
         if not isinstance(collection, pd.DataFrame):
@@ -920,7 +921,7 @@ class DSI:
         """
         if self.schema_read:
             raise RuntimeError("process() ERROR: Cannot process() until all associated data is loaded after a complex schema")
-        if not self.t.valid_backend(self.main_backend_obj):
+        if not self.t.valid_backend(self.loaded_backend):
             raise RuntimeError("process() ERROR: Cannot process() data from an empty backend. Please ensure there is data in it.")
         if backend_name.lower() not in BACKEND_EXTENSIONS:
             raise RuntimeError("Please check the 'backend_name' argument as it is not supported by DSI\n"
@@ -957,7 +958,7 @@ class DSI:
         finally:
             self._discard_pending()
 
-        self.main_backend_obj = self.t.loaded_backend
+        self.loaded_backend = self.t.loaded_backend
         self.read_only_flag = False
         self.database_name = filename
 
@@ -1016,7 +1017,7 @@ class DSI:
                                    "View eligible writers in the output of `list_writers()`")
             writer_kwargs = {'filename': filename, 'table_name': table_name}
 
-        if collection is None and not self.t.valid_backend(self.main_backend_obj):
+        if collection is None and not self.t.valid_backend(self.loaded_backend):
             raise RuntimeError("write() ERROR: Cannot write() data from an empty backend. Please ensure there is data in it.")
 
         try:
@@ -1058,7 +1059,7 @@ class DSI:
         """
         if self.schema_read:
             raise RuntimeError("ERROR: Cannot call list() until all associated data is loaded after a complex schema")
-        if not self.t.valid_backend(self.main_backend_obj):
+        if not self.t.valid_backend(self.loaded_backend):
             raise RuntimeError("ERROR: Cannot list() tables of an empty backend. Please ensure there is data in it.")
 
         try:
@@ -1090,7 +1091,7 @@ class DSI:
         """
         if self.schema_read:
             raise RuntimeError("ERROR: Cannot call summary() until all associated data is loaded after a complex schema")
-        if not self.t.valid_backend(self.main_backend_obj):
+        if not self.t.valid_backend(self.loaded_backend):
             raise RuntimeError("ERROR: Cannot call summary() on an empty backend. Please ensure there is data in it.")
         
         try:
@@ -1112,7 +1113,7 @@ class DSI:
         """
         if self.schema_read:
             raise RuntimeError("num_tables() ERROR: Cannot call num_tables() until all associated data is loaded after a complex schema")
-        if not self.t.valid_backend(self.main_backend_obj):
+        if not self.t.valid_backend(self.loaded_backend):
             raise RuntimeError("num_tables() ERROR: Cannot call num_tables() on an empty backend. Please ensure there is data in it.")
         try:
             return self.t.num_tables(**kwargs)
@@ -1139,7 +1140,7 @@ class DSI:
         """
         if self.schema_read:
             raise RuntimeError("display() ERROR: Cannot display() until all associated data is loaded after a complex schema")
-        if not self.t.valid_backend(self.main_backend_obj):
+        if not self.t.valid_backend(self.loaded_backend):
             raise RuntimeError("display() ERROR: Cannot call display() data from an empty backend. Please ensure there is data in it.")
         if isinstance(num_rows, list):
             display_cols, num_rows = num_rows, 25
@@ -1162,8 +1163,7 @@ class DSI:
         """
         Closes the connection to the active backend and clears all loaded DSI modules.
         """
-        fnull = open(os.devnull, 'w')
-        with redirect_stdout(fnull):
+        with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
             self.t.close()
         
         if not self.silence_messages:

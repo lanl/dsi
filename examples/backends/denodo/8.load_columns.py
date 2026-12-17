@@ -37,7 +37,7 @@ def main():
     print(f"Columns carrying a description: {described} of {len(columns)}")
 
     # Views whose details could not be fetched, as (database, view) pairs.
-    failed = dsi.main_backend_obj.failed_views
+    failed = dsi.loaded_backend.failed_views
     print(f"Views that failed: {len(failed)}")
 
     dsi.close()
