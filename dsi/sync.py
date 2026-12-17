@@ -27,12 +27,11 @@ class Sync:
     Sync is where data movement functions such as copy (to remote location) and
     sync (local filesystem with remote) exist.
     """
-    def __init__(self, project_name, isVerbose = False, no_parent = False, skip_index = False, **kwargs):
+    def __init__(self, project_name, isVerbose = False, skip_index = False, **kwargs):
         if "../" in project_name:
             raise ValueError("Error: Please use absolute paths instead of relative")
         self.project_name = project_name.replace("\\", "/")
         self.verbose = isVerbose
-        self.no_parent = no_parent
         self.skip_index = skip_index
         self.add_dbs = kwargs.pop("add_dbs", [])
 
@@ -63,6 +62,7 @@ class Sync:
 
         self.remote_location = None
         self.local_location = None
+        self.local_parent = None
 
         self.t = Terminal()
         # First check if user can create db here
@@ -114,6 +114,7 @@ class Sync:
         local_loc = local_loc if local_loc.endswith("/") else local_loc + "/"
         remote_loc = remote_loc.replace("\\", "/") # convert to posix path for remote location
         remote_loc = remote_loc if remote_loc.endswith("/") else remote_loc + "/"
+        self.local_parent = str(Path(local_loc).parent)
 
         if self.verbose:
             print("loc: " + local_loc + " rem: " + remote_loc)
@@ -197,10 +198,7 @@ class Sync:
             rel_file = file[len(local_loc):]
             parent_rel_file = f"{folder_name}/{rel_file}"
             # append future location to st_dict
-            if self.no_parent: # exclude parent dir of every file in remote location
-                rfilepath = posixpath.join(remote_loc, self.project_name, rel_file)
-            else:
-                rfilepath = posixpath.join(remote_loc, self.project_name, parent_rel_file)
+            rfilepath = posixpath.join(remote_loc, self.project_name, parent_rel_file)
             st_dict['file_origin'].append(rel_file)
             st_dict['file_abs'].append(file) # Temporary column for unix copy
             st_dict['size'].append(st.st_size)
@@ -218,8 +216,7 @@ class Sync:
 
             if prev_mtime is not None:
                 if prev_mtime.get(rel_file) != st.st_mtime:
-                    remote_rel = rel_file if self.no_parent else parent_rel_file
-                    self.edited_files[file] = remote_rel
+                    self.edited_files[file] = parent_rel_file
 
                     self.unique_dirs.add(posixpath.dirname(rfilepath))
 
@@ -384,8 +381,6 @@ class Sync:
         Hard-links (or copies) edited files into a new temp folder, laid out the same way they are
         under remote_location. Returns (staging_folder, top_level_entries). Caller must delete the folder.
         """
-        local = self.local_location.removesuffix("/")
-        base = local if self.no_parent else str(Path(local).parent)
         staging = tempfile.mkdtemp(prefix=".dsi_stage_", dir=dir)
         try:
             for full, rel in self.edited_files.items():
@@ -398,7 +393,7 @@ class Sync:
             for root, dirs, _ in os.walk(staging):
                 for d in dirs:
                     staged_dir = os.path.join(root, d)
-                    shutil.copystat(os.path.join(base, os.path.relpath(staged_dir, staging)), staged_dir)
+                    shutil.copystat(os.path.join(self.local_parent, os.path.relpath(staged_dir, staging)), staged_dir)
         except Exception:
             self._remove_staging(staging)
             raise
@@ -670,12 +665,11 @@ class Sync:
             self.local_location = self.local_location.removesuffix("/")
             mkdir_first = f"--rsync-path=mkdir -p -- {shlex.quote(path_part)} && rsync"
             if self.edited_files:
-                base = self.local_location if self.no_parent else str(Path(self.local_location).parent)
-                # paths relative to base, e.g. data/sub/b.txt
+                # paths relative to self.local_parent, e.g. data/sub/b.txt
                 with tempfile.NamedTemporaryFile("w", delete=False, suffix=".txt") as fh:
                     fh.write("\0".join(self.edited_files.values()))
                     files_from = fh.name
-                cmd = ["rsync", "-avs", mkdir_first, "--from0", f"--files-from={files_from}", base, self.remote_location]
+                cmd = ["rsync", "-avs", mkdir_first, "--from0", f"--files-from={files_from}", self.local_parent, self.remote_location]
                 if self.verbose:
                     print(*cmd)
                 try:
@@ -745,8 +739,7 @@ class Sync:
                 # File Movement
                 staging = None
                 if self.edited_files:
-                    parent = str(Path(self.local_location.removesuffix("/")).parent)
-                    staging, sources = self._stage_edited_files(dir=parent)
+                    staging, sources = self._stage_edited_files(dir=self.local_parent)
                     cmd = base_cmd + [*sources, self.remote_location]
                 else:
                     cmd = base_cmd + [self.local_location, self.remote_location]
@@ -793,8 +786,7 @@ class Sync:
             q = shlex.quote
             staging = None
             if self.edited_files:
-                parent = str(Path(self.local_location.removesuffix("/")).parent)
-                staging, sources = self._stage_edited_files(dir=parent)
+                staging, sources = self._stage_edited_files(dir=self.local_parent)
                 copies = " && ".join(f"pfcp -R {q(src)} {q(self.remote_location)}" for src in sources)
                 pfcp_data_cmd = f"module load marfs && {copies}"
             else:
