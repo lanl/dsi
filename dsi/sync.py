@@ -6,11 +6,11 @@ import tempfile
 import uuid
 import yaml
 import time
-import itertools
 import shutil
 import pandas as pd
 from pathlib import Path, PurePosixPath
 from typing import Iterator
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import redirect_stdout, contextmanager
 from collections import OrderedDict
 from urllib.parse import urlparse
@@ -119,7 +119,7 @@ class Sync:
             print("loc: " + local_loc + " rem: " + remote_loc)
 
         self.edited_files = {}
-        self.unique_dirs = []
+        self.unique_dirs = set()
 
         curr_fs_table = pd.DataFrame()
         table_list = self.t.list(True)
@@ -162,24 +162,14 @@ class Sync:
 
 
         # Data Crawl and gather metadata of local location
-        file_list = self.dircrawl2(local_loc, self.verbose)
-
+        file_list = [(f.replace("\\", "/"), st) for f, st in self.dircrawl2(local_loc, self.verbose)]
+        file_len = len(file_list)
         if self.verbose:
-            file_list, tmp = itertools.tee(file_list)
-            file_len=sum(1 for _ in tmp)
-            print("Crawled "+str(file_len)+" files.")
-        
-        file_list = list(file_list) # save as list since dircrawl2() returns an iterator 
-        file_list = [files.replace("\\", "/") for files in file_list] # Normalize the directories
-
+            print(f"Crawled {file_len} files.")
 
         self.remote_location = posixpath.join(remote_loc, self.project_name) + "/"
         self.local_location = local_loc
-        # populate st_list to hold all filesystem attributes
-        st_list = []
 
-        # Do a quick validation of group access permissions
-        # While crawling os.stat info
         # Create ordered dictionary
         st_dict = OrderedDict()
         st_dict['file_origin'] = []
@@ -203,12 +193,10 @@ class Sync:
 
         prev_mtime = dict(zip(curr_fs_table["file_origin"], curr_fs_table["modified_time"])) if not curr_fs_table.empty else None
         folder_name = Path(local_loc).name
-        for file in file_list:
+        for i, (file, st) in enumerate(file_list, 1):
             rel_file = file[len(local_loc):]
-            parent_rel_file = f"{folder_name}/{rel_file}"            
-            filepath = os.path.join(local_loc, rel_file).replace("\\", "/")
-            st = os.stat(filepath)
-            # append future location to st
+            parent_rel_file = f"{folder_name}/{rel_file}"
+            # append future location to st_dict
             if self.no_parent: # exclude parent dir of every file in remote location
                 rfilepath = posixpath.join(remote_loc, self.project_name, rel_file)
             else:
@@ -227,26 +215,23 @@ class Sync:
             st_dict['gid'].append(st.st_gid)
             st_dict['uuid'].append(self.gen_uuid(st))
             st_dict['file_remote'].append(rfilepath.replace("\\", "/"))
-            st_list.append(st)
 
             if prev_mtime is not None:
                 if prev_mtime.get(rel_file) != st.st_mtime:
                     remote_rel = rel_file if self.no_parent else parent_rel_file
                     self.edited_files[file] = remote_rel
 
-                    d = posixpath.dirname(rfilepath)
-                    if d not in self.unique_dirs:
-                        self.unique_dirs.append(d)
+                    self.unique_dirs.add(posixpath.dirname(rfilepath))
 
             if self.verbose:
-                progress = int(len(st_list) / file_len * 100)
+                progress = int(i / file_len * 100)
                 # Print progress bar every 2%
                 if progress % 2 == 0 and progress != last:
                     print(".", end="")
                     last = progress
 
         if self.verbose:
-            print(f"] Collection object created with {len(st_list)} entries.")
+            print(f"] Collection object created with {file_len} entries.")
                 
         if self.verbose:
             print("Creating filesystem table")
@@ -273,6 +258,7 @@ class Sync:
 
         if self.verbose:
             print("DSI Index complete!\n")
+
 
     def gufi_query_index(self, gufi_prefix, gufi_index, db_path, dsi_table_name, dsi_columns, gufi_columns,
                          collection_name, custom_query=None, isVerbose=False):
@@ -459,7 +445,7 @@ class Sync:
 
         # Test remote location validity and try creating folders
         # TODO: iterate through remote/server list here, for now:
-        remote_list = [self.remote_location] + self.unique_dirs
+        remote_list = [self.remote_location, *sorted(self.unique_dirs)]
         if tool.lower() not in ["scp", "rsync", "putty"]: # Exclude scp and rsync since they create folders differently
             for remote in remote_list:
                 if self.verbose:
@@ -876,30 +862,81 @@ class Sync:
         return file_list
 
 
-    def dircrawl2(self, filepath: str, verbose: bool = False) -> Iterator[str]:
+    def dircrawl2(self, filepath: str, verbose: bool = False, workers: int = 1) -> Iterator[tuple[str, os.stat_result]]:
+        """
+        Yields (path, os.stat result) for every regular file under filepath.
+        workers > 1 scans folders in parallel threads, which helps on network filesystems
+        (NFS/Lustre/GPFS) but is slower on local disks.
+        """
         start = time.perf_counter()
 
-        # iterative stack avoids deep recursion limits
-        stack = [filepath]
-        while stack:
-            path = stack.pop()
+        def scan(path):
+            files, subdirs = [], []
             try:
                 with os.scandir(path) as it:
                     for entry in it:
-                        # follow_symlinks=False avoids surprises and extra stat calls
-                        if entry.is_dir(follow_symlinks=False):
-                            if verbose:
-                                print(f"Crawling directory: {entry.path}")
-                            stack.append(entry.path)
-                        elif entry.is_file(follow_symlinks=False):
-                            yield entry.path
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                subdirs.append(entry.path)
+                            elif entry.is_file(follow_symlinks=False):
+                                files.append((entry.path, os.stat(entry.path)))
+                        except (PermissionError, FileNotFoundError):  # deleted/unreadable mid-crawl
+                            continue
             except (PermissionError, FileNotFoundError):
-                # permissions/races happen a lot at scale
-                continue
+                pass
+            return files, subdirs
+
+        if workers <= 1:
+            stack = [filepath]
+            while stack:
+                files, subdirs = scan(stack.pop())
+                yield from files
+                stack.extend(subdirs)
+                if verbose:
+                    for d in subdirs:
+                        print(f"Crawling directory: {d}")
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                pending = {pool.submit(scan, filepath)}
+                while pending:
+                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        files, subdirs = fut.result()
+                        yield from files
+                        pending |= {pool.submit(scan, d) for d in subdirs}
+                        if verbose:
+                            for d in subdirs:
+                                print(f"Crawling directory: {d}")
 
         if verbose:
             print(f"\nFinished crawling: {filepath}")
             print(f"Runtime: {time.perf_counter() - start:.2f} seconds")
+
+
+    # def dircrawl2(self, filepath: str, verbose: bool = False) -> Iterator[str]:
+    #     start = time.perf_counter()
+
+    #     # iterative stack avoids deep recursion limits
+    #     stack = [filepath]
+    #     while stack:
+    #         path = stack.pop()
+    #         try:
+    #             with os.scandir(path) as it:
+    #                 for entry in it:
+    #                     # follow_symlinks=False avoids surprises and extra stat calls
+    #                     if entry.is_dir(follow_symlinks=False):
+    #                         if verbose:
+    #                             print(f"Crawling directory: {entry.path}")
+    #                         stack.append(entry.path)
+    #                     elif entry.is_file(follow_symlinks=False):
+    #                         yield entry.path
+    #         except (PermissionError, FileNotFoundError):
+    #             # permissions/races happen a lot at scale
+    #             continue
+
+    #     if verbose:
+    #         print(f"\nFinished crawling: {filepath}")
+    #         print(f"Runtime: {time.perf_counter() - start:.2f} seconds")
 
 
     def get(self, config_file: str, workspace_folder: str):
