@@ -160,8 +160,8 @@ class DSI_cli:
             'plot_table' : ("<table name> [-f filename]", "Plots numerical data from a table to an optional file name argument"),
             #'pull_data' : ("<source_type> <source> <path>", 
             #              "Pulls data from a source to the current directory. Enter 'pull_data -h' to learn the inputs"),
-            'query' : ("<SQL query> [-n num_rows] [-e filename]",
-                       "Executes a SQL query (in quotes). Optionally limit printed rows or export to CSV/Parquet"),
+            'query' : ("<DSI query> [-n num_rows] [-e filename]",
+                       "Executes a SQL query or value/relation search (in quotes). Optionally limit printed rows or export to CSV/Parquet"),
             'read' : ("<data source> [-t table_name]", "Reads a file or URL into the DSI database. Optionally set table name."),
             'summary' : ("[-t table_name]", "Summary of the database or a specific table."),
             'viewers' : ("", "Prints the available viewers for the user."),
@@ -627,7 +627,7 @@ class DSI_cli:
 
     def get_query_parser(self):
         parser = argparse.ArgumentParser(prog='query')
-        parser.add_argument('sql_query', help='SQL query (in quotes) to execute')
+        parser.add_argument('query', help='DSI query (in quotes) to execute -- either SQL or value/relation search')
         parser.add_argument('-n', '--num_rows', type=int, required=False, help='Show first n rows of the table')
         parser.add_argument('-e', '--export', type=str, required=False, help='Export to csv or parquet file')
         return parser
@@ -637,38 +637,75 @@ class DSI_cli:
         '''
         Runs the query sent to it
         '''
-        sql_query = args.sql_query
+        query = args.query
         num_rows = 25
         if args.num_rows is not None:
             num_rows = args.num_rows
 
-        print(f"Printing the result from input SQL query: {sql_query}")
+        print(f"Printing the result from input DSI query: {query}")
 
         try:
-            data = self.t.query(query = sql_query)
+            f = io.StringIO()
+            with redirect_stdout(f):
+                query_data = self.t.query(query=query)
+            output = f.getvalue()
         except Exception as e:
             print(f"query ERROR: {e}")
             return
-        if not isinstance(data, pd.DataFrame) or data.empty:
-            print()
+
+        if output and "WARNING" in output:
+            msg = "\n" + output[output.find("WARNING"):].replace("database", "backend")
+            print(msg)
+
+        if query_data is None or (isinstance(query_data, pd.DataFrame) and query_data.empty):
             return
 
-        headers = data.columns.tolist()
-        rows = data.values.tolist()
-        self.t.table_print_helper(headers, rows, len(rows), num_rows)
+        if isinstance(query_data, pd.DataFrame):
+            clean_rows = query_data.astype(object).where(query_data.notna(), None).values.tolist()
+            self.t.table_print_helper(query_data.columns.tolist(), clean_rows, len(clean_rows), num_rows=num_rows)
 
-        if args.export is not None:
-            file_extension = args.export.rsplit(".", 1)[-1] if '.' in args.export else ''
-            if file_extension.lower() not in ["csv", "pq", "parquet"]:
-                filename = args.export + ".csv"
-            else:
-                filename = args.export
-            self.t.active_metadata["temp_query"] = OrderedDict(data.to_dict(orient='list'))
-            error = self.export_table("temp_query", filename)
-            if error != 1:
+            if args.export is not None:
+                file_extension = args.export.rsplit(".", 1)[-1] if '.' in args.export else ''
+                if file_extension.lower() not in ["csv", "pq", "parquet"]:
+                    filename = args.export + ".csv"
+                else:
+                    filename = args.export
+                self.t.active_metadata["temp_query"] = OrderedDict(query_data.to_dict(orient='list'))
+                error = self.export_table("temp_query", filename)
+                if error != 1:
+                    print()
+                    print(f"Exported the query result to {filename}")
+            print()
+        elif isinstance(query_data, list):
+            if not query_data:
+                msg = f"WARNING: The query '{query}' returned no data."
+                print(msg)
+                return
+            if query_data[0].type == "relation":
+                table_name = None
+                output_df = None
+                for val in query_data:
+                    if table_name is None:
+                        table_name = val.t_name
+                        output_df = pd.DataFrame([val.value], columns=val.c_name)
+                    else:
+                        output_df.loc[len(output_df)] = val.value
+
+                print(f'\nTable: {table_name}')
+                if output_df is not None:
+                    self.t.table_print_helper(output_df.columns.tolist(), output_df.values.tolist(), output_df.shape[0], num_rows=num_rows)
                 print()
-                print(f"Exported the query result to {filename}")
-        print()
+            elif query_data[0].type in ["row", "cell"]:
+                print()
+                for val in query_data or []:
+                    print(f"Table: {val.t_name}")
+                    print(f"  - Columns: {val.c_name}")
+                    print(f"  - Row Number: {val.row_num}")
+                    print(f"  - Data: {val.value}\n")
+            else:
+                raise ValueError("query() ERROR: Query returns incorrect DSI type")
+        else:
+            raise TypeError(f"query() ERROR: Backend returned an unsupported type: {type(query_data)}")
 
 
     def get_read_parser(self):
