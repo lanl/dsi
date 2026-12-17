@@ -507,16 +507,17 @@ class DSI:
             raise
 
         # this is warning output check
-        if output and "WARNING" in output:
+        warned = bool(output) and "WARNING" in output
+        if warned:
             msg = "\n" + output[output.find("WARNING"):].replace("database", "backend")
             logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
 
-            if query_data is None or (isinstance(query_data, pd.DataFrame) and query_data.empty):
-                return query_data
-
-        # if user does SQL update/alter query, it returns None
-        if query_data is None:
-            return
+        # None = UPDATE/ALTER ran, or the backend found nothing; empty = no rows matched
+        if query_data is None or len(query_data) == 0:
+            if not warned:
+                msg = "Query executed." if query_data is None else f"WARNING: The query '{statement}' returned no data."
+                logger.info(msg) if self.silence_messages else print(msg)
+            return query_data if isinstance(query_data, pd.DataFrame) else None
 
         # query_artifacts --> whether sql or dictionary input, both return a df
         if isinstance(query_data, pd.DataFrame):
@@ -537,10 +538,6 @@ class DSI:
 
         # find_cell and find_relation both return a list of ValueObjects
         elif isinstance(query_data, list):
-            if not query_data:
-                msg = f"WARNING: The query '{statement}' returned no data."
-                logger.info(msg) if self.silence_messages else print(msg)
-                return None
             if query_data[0].type == "relation":
                 table_name = None
                 output_df = None

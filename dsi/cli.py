@@ -654,10 +654,19 @@ class DSI_cli:
             return
 
         if output and "WARNING" in output:
-            msg = "\n" + output[output.find("WARNING"):].replace("database", "backend")
-            print(msg)
+            print("\n" + output[output.find("WARNING"):].replace("database", "backend"))
 
         if query_data is None or (isinstance(query_data, pd.DataFrame) and query_data.empty):
+            return
+
+        warned = bool(output) and "WARNING" in output
+        if warned:
+            msg = "\n" + output[output.find("WARNING"):].replace("database", "backend")
+            print(msg.replace("`dsi.query('SQL QUERY')`", "the `query \"SQL QUERY\"` command"))
+
+        if query_data is None or len(query_data) == 0: # len() works for DataFrames (rows) and lists
+            if not warned:
+                print("Query executed.\n" if query_data is None else f"WARNING: The query '{query}' returned no data.\n")
             return
 
         if isinstance(query_data, pd.DataFrame):
@@ -677,10 +686,6 @@ class DSI_cli:
                     print(f"Exported the query result to {filename}")
             print()
         elif isinstance(query_data, list):
-            if not query_data:
-                msg = f"WARNING: The query '{query}' returned no data."
-                print(msg)
-                return
             if query_data[0].type == "relation":
                 table_name = None
                 output_df = None
@@ -703,9 +708,11 @@ class DSI_cli:
                     print(f"  - Row Number: {val.row_num}")
                     print(f"  - Data: {val.value}\n")
             else:
-                raise ValueError("query() ERROR: Query returns incorrect DSI type")
+                print("query ERROR: Query returns incorrect DSI type")
+                return
         else:
-            raise TypeError(f"query() ERROR: Backend returned an unsupported type: {type(query_data)}")
+            print(f"query ERROR: Backend returned an unsupported type: {type(query_data)}")
+            return
 
 
     def get_read_parser(self):
