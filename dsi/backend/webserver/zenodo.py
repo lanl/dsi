@@ -1677,17 +1677,17 @@ class Zenodo(Webserver):
             for column in columns
         )
 
-
+    
     def get_tables(self):
-        return self._cache
+        return self.process_artifacts()
 
 
     def get_tables_as_dataframes(self):
         return {
-            table_name: pd.DataFrame(table)
-            for table_name, table in self._cache.items()
+            table_name: self.get_table(table_name)
+            for table_name in self._cache
         }
-
+    
 
     def validate_urls(
         self,
