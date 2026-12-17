@@ -243,26 +243,3 @@ our new ER diagram is:
     :align: center
 
     ER Diagram of same data. However, there is now an additional primary/foreign key relation from "input" to "output"
-
-
-Jupyter Notebook
-----------------
-
-This example displays an example workflow for a user to read data into DSI, ingest it into a backend and then view the data interactively with a Jupyter notebook.
-
-``examples/developer/10.notebook.py``:
-
-.. literalinclude:: ../examples/developer/10.notebook.py
-
-The above workflow generates ``dsi_sqlite_backend_output.ipynb`` which can be seen below.
-Users can make further edits to the Jupyter notebook to interact with the data.
-
-..  figure:: images/jupyter_1.png
-    :scale: 65%
-    :align: center
-
-..  figure:: images/jupyter_2.png
-    :scale: 65%
-    :align: center
-
-    Screenshots of an example Jupyter notebook with loaded data.

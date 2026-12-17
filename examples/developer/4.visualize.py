@@ -4,7 +4,7 @@ from dsi.core import Terminal
 terminal_visualize = Terminal()
 
 # Run 3.schema.py so schema_data.db is not empty
-terminal_visualize.load_module('backend','Sqlite','back-write', filename='schema_data.db')
+terminal_visualize.load_backend("Sqlite", filename="schema_data.db")
 
 terminal_visualize.num_tables()
 terminal_visualize.list()

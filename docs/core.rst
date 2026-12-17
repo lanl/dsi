@@ -84,16 +84,16 @@ Processing data from a Sqlite DSI backend and using a Writer to generate an ER d
 
 Example 6: Find data
 ~~~~~~~~~~~~~~~~~~~~
-Finding data from a Sqlite DSI backend - tables, columns, cells, or all matches.
+Querying values or relations from a Sqlite DSI backend
 If matching data found, it is returned as a list of ValueObject().
-Refer to each backend's ValueObject() description in :ref:`backend_section_label`, as its structure varies by backend.
+Refer to the Backend class' ValueObject() description in :ref:`backend_section_label`, as its structure varies by backend.
 
 .. literalinclude:: ../examples/developer/6.find.py
 
 Example 7: Query data
 ~~~~~~~~~~~~~~~~~~~~~~
 Querying data from a Sqlite DSI backend.
-Users can either use ``artifact_handler('query', SQL_query)`` to store certain data, or ``get_table()`` to retrieve all data from a specified table.
+Users can either use ``query(SQL_query)`` to store certain data, or ``get_table()`` to retrieve all data from a specified table.
 
 .. literalinclude:: ../examples/developer/7.query.py
 
@@ -115,9 +115,3 @@ In this instance, the data is ingested into a backend and viewed using ``display
 ``text_file_reader``:
 
 .. literalinclude:: ../examples/test/text_file_reader.py
-
-Example 10: Generate notebook
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Generating a python notebook (mostly Jupyter notebook) from a Sqlite DSI backend to view data interactively.
-
-.. literalinclude:: ../examples/developer/10.notebook.py

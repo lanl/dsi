@@ -7,14 +7,12 @@ from dsi.core import Terminal
 #   runTable = True/False (creates a runTable to organize rows in all tables by ingest number)
 base_terminal = Terminal(debug = 0, backup_db = False, runTable = False)
 
-print(base_terminal.list_available_modules('plugin'))
-# ['GitInfo', 'Hostname', 'SystemKernel', 'Bueno', 'Csv']
+# all readers, writers and backends that can be loaded
+for mod_type, modules in base_terminal.module_collection.items():
+    print(mod_type, sorted(modules))
+# backend ['denodo', 'duckdb', 'gufi', 'hpss', 'ndp', ...]
+# reader ['bueno', 'cloverleaf', 'csv', 'dataframe', ...]
+# writer ['csv', 'er_diagram', 'parquet', 'table_plot']
 
-print(base_terminal.list_available_modules('backend'))
-# ['Gufi', 'Sqlite', 'DuckDB', 'HPSS']
-
-print(base_terminal.list_loaded_modules())
-# {'writer': [],
-#  'reader': [],
-#  'back-read': [],
-#  'back-write': []}
+# the currently loaded backend (None until load_backend() is called)
+print(base_terminal.loaded_backend)

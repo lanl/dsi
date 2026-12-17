@@ -3,10 +3,12 @@ from dsi.core import Terminal
 
 terminal_ingest = Terminal()
 
-terminal_ingest.load_module('plugin', 'Cloverleaf', 'reader', folder_path="../clover3d/")
+# load_reader() reads the data right away and stores it in the Terminal
+terminal_ingest.load_reader("Cloverleaf", folder_path="../clover3d/")
 
-terminal_ingest.load_module("Cloverleaf")
+terminal_ingest.load_backend("Sqlite", filename="data.db")
 
-terminal_ingest.load_module('backend','Sqlite','back-write', filename='data.db')
+# writes all data read so far into the loaded backend
+terminal_ingest.ingest()
 
-terminal_ingest.artifact_handler(interaction_type='ingest')
+terminal_ingest.close()

@@ -3,13 +3,15 @@ from dsi.core import Terminal
 
 terminal = Terminal()
 
-terminal.load_module('plugin', 'Schema', 'reader', filename="../clover3d/schema.json")
+terminal.load_reader("Schema", filename="../clover3d/schema.json")
 
-terminal.load_module('plugin', 'Cloverleaf', 'reader', folder_path="../clover3d/")
+terminal.load_reader("Cloverleaf", folder_path="../clover3d/")
 
-terminal.load_module('backend','Sqlite','back-write', filename='schema_data.db')
+terminal.load_backend("Sqlite", filename="schema_data.db")
 
-terminal.artifact_handler(interaction_type='ingest')
+terminal.ingest()
 
-terminal.load_module('plugin', 'ER_Diagram', 'writer', filename = 'er_diagram.png')
-terminal.transload()
+# writers run as soon as they are loaded
+terminal.load_writer("ER_Diagram", filename="er_diagram.png")
+
+terminal.close()

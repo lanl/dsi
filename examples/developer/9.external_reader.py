@@ -3,17 +3,20 @@ from dsi.core import Terminal
 
 term = Terminal()
 
+# First input is the module type: 'reader', 'writer' or 'backend'
 # Second input is name of the Python class containing the reader/writer
 # Third input is full filepath to the python file 
-term.add_external_python_module('plugin', 'TextFile', '../test/text_file_reader.py')
+term.add_external_python_module('reader', 'TextFile', '../test/text_file_reader.py')
 
-print(term.list_available_modules('plugin')) # includes TextFile at end of list
+print(sorted(term.module_collection['reader'])) # now includes 'textfile'
 
-# Second input must be the exact spelling of the class name in the external file
-term.load_module('plugin', 'TextFile', 'reader', filenames = "../test/test.txt")
+# Name must match the class name in the external file (not case-sensitive)
+term.load_reader("TextFile", filenames="../test/test.txt")
 
-term.load_module('backend','Sqlite','back-write', filename='text_data.db')
+term.load_backend("Sqlite", filename="text_data.db")
 
-term.artifact_handler(interaction_type='ingest')
+term.ingest()
 
 term.display("people") #name of the table created in the TextFile external reader
+
+term.close()
