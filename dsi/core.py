@@ -76,7 +76,7 @@ class Terminal:
         self.user_wrapper = False
         self.new_tables = None
         self.dsi_tables = ["runtable", "filesystem", "dublin_core_datacard",
-                           "schema_org_datacard", "google_datacard", "genesis_datacard"]
+                           "schema_org_datacard", "google_datacard"]
 
         self.logger = logging.getLogger("dsi.core")
         if debug in (1, 2) and not self.logger.handlers:

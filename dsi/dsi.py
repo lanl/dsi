@@ -35,7 +35,6 @@ READER_ALIASES = {
     "dublincoredatacard": "DublinCore_Datacard",
     "schemaorgdatacard":  "Schema_Org_Datacard",
     "googledatacard":     "Google_Datacard",
-    "genesisdatacard":    "Genesis_Datacard",
 }
 EMPTY_INPUT_READERS = {"hostname", "systemkernel"}
 NOT_FILE_READERS = {"schema", "dictionary", "dataframe"}
@@ -275,10 +274,9 @@ class DSI:
         print("Ensemble             : Loads a CSV file where each row is a simulation run; creates a simulation table")
         print("Cloverleaf           : Loads data from a directory with subfolders for each simulation run's input and output data")
         print("Bueno                : Loads performance data from Bueno (github.com/lanl/bueno) (.data text file format)")
-        print("DublinCoreDatacard   : Loads dataset metadata adhering to the Dublin Core format (XML)")
-        print("SchemaOrgDatacard    : Loads dataset metadata adhering to schema.org (JSON)")
-        print("GoogleDatacard       : Loads dataset metadata adhering to the Google Data Cards Playbook (YAML)")
-        print("GenesisDatacard      : Loads dataset metadata for Genesis data standard (Markdown with YAML frontmatter)")
+        print("DublinCore_Datacard   : Loads dataset metadata adhering to the Dublin Core format (XML)")
+        print("SchemaOrg_Datacard    : Loads dataset metadata adhering to schema.org (JSON)")
+        print("Google_Datacard       : Loads dataset metadata adhering to the Google Data Cards Playbook (YAML)")
         print()
 
 
@@ -371,7 +369,6 @@ class DSI:
                 - "DublinCoreDatacard"   → .xml
                 - "SchemaOrgDatacard"    → .json
                 - "GoogleDatacard"       → .yaml or .yml
-                - "GenesisDatacard"      → .md
 
         `reader_name` : str
             Name of the DSI Reader to use for loading the data. 
