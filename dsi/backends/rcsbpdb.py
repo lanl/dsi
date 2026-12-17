@@ -3,64 +3,67 @@ RCSBPDB Webserver Backend for DSI
 
 Read-only metadata-first backend that retrieves rcsb pdb metadata
 and exposes it as in-memory DSI tables.
+
+
+Access modes
+------------
+1. Identifier-driven mode
+   - DOI input, e.g. "10.2210/pdb1cbs/pdb"
+   - PDB ID input, e.g. "1CBS"
+
+2. Query-driven mode, closer to NDP
+   - params={"keywords": "hemoglobin", "limit": 5}
+   - find_relation({"keywords": "hemoglobin", "limit": 5})
+   - find_relation("hemoglobin")
+
+DOI behavior
+------------
+RCSB-style DOI input is supported through identifiers or params.
+Only DOIs of the form 10.2210/pdbXXXX/pdb are converted directly into PDB IDs.
+General publication DOI search is not currently supported.
+
+REST flow
+---------
+RCSB Search API -> PDB IDs -> RCSB Data API -> normalized DSI tables
+
+Tables
+------
+- datasets
+- resources
+- errors
+
+Tier mapping
+------------
+self.tables["datasets"] = Tier 1 datasets
+self.tables["resources"] = Tier 2 normalized resources
+self.tables["errors"] = failed/skipped lookups
+
+Current scope
+-------------
+- Metadata-first
+- Read-only
+- REST APIs only
+- Exposes mmCIF download URLs
+- Does not parse raw mmCIF content yet
+
+**identifiers**
+
+- __init__()
+- _load_initial_data()
+- lookup_identifier()
+- lookup_rcsbpdb()
+- _request()
+- GET https://data.rcsb.org/rest/v1/core/entry/{pdb_id}
+
+**params**
+
+- __init__()
+- _load_from_params()
+- _search_rcsb()
+- _build_search_query()
+- _post_json()
+- POST https://search.rcsb.org/rcsbsearch/v2/query
 """
-# Access modes
-# ------------
-# 1. Identifier-driven mode
-#    - DOI input, e.g. "10.2210/pdb1cbs/pdb"
-#    - PDB ID input, e.g. "1CBS"
-
-# 2. Query-driven mode, closer to NDP
-#    - params={"keywords": "hemoglobin", "limit": 5}
-#    - find_relation({"keywords": "hemoglobin", "limit": 5})
-#    - find_relation("hemoglobin")
-
-# DOI behavior
-# ------------
-# RCSB-style DOI input is supported through identifiers or params.
-# Only DOIs of the form 10.2210/pdbXXXX/pdb are converted directly into PDB IDs.
-# General publication DOI search is not currently supported.
-
-# REST flow
-# ---------
-# RCSB Search API -> PDB IDs -> RCSB Data API -> normalized DSI tables
-
-# Tables
-# ------
-# - datasets
-# - resources
-# - errors
-
-# Tier mapping
-# ------------
-# self.tables["datasets"] = Tier 1 datasets
-# self.tables["resources"] = Tier 2 normalized resources
-# self.tables["errors"] = failed/skipped lookups
-
-# Current scope
-# -------------
-# - Metadata-first
-# - Read-only
-# - REST APIs only
-# - Exposes mmCIF download URLs
-# - Does not parse raw mmCIF content yet
-
-# identifiers
-# → __init__()
-# → _load_initial_data()
-# → lookup_identifier()
-# → lookup_rcsbpdb()
-# → _request()
-# → GET https://data.rcsb.org/rest/v1/core/entry/{pdb_id}
-
-# params
-# → __init__()
-# → _load_from_params()
-# → _search_rcsb()
-# → _build_search_query()
-# → _post_json()
-# → POST https://search.rcsb.org/rcsbsearch/v2/query
-
 
 from __future__ import annotations
 
@@ -79,25 +82,6 @@ from urllib3.util.retry import Retry
 
 from dsi.backends.webserver import Webserver
 
-
-class ValueObject:
-    """Container used by find/find_table/find_column/find_cell."""
-
-    def __init__(self):
-        self.t_name = ""
-        self.c_name = []
-        self.row_num = None
-        self.value = None
-        self.type = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "t_name": self.t_name,
-            "c_name": self.c_name,
-            "row_num": self.row_num,
-            "value": self.value,
-            "type": self.type,
-        }
 
 
 @dataclass
@@ -230,7 +214,7 @@ class RCSBPDB(Webserver):
         self.params = params or {}
         self.validate_error_msg = None
 
-        # skip data retrieval if only checking connection to oceans11
+        # skip data retrieval if only checking connection to rcsbpdb
         if kwargs.get("only_validate", False):
             return
 
@@ -257,7 +241,7 @@ class RCSBPDB(Webserver):
 
         if self.validate_on_init and not self.validate_connection():
             self._loaded = False
-            raise ConnectionError(self.validate_error_msg or "RCSBPDB connection validation failed.")
+            raise ConnectionError(self.validate_error_msg or "Validating RCSBPDB connection failed.")
 
         if self.auto_load:
             try:
@@ -1081,13 +1065,19 @@ class RCSBPDB(Webserver):
     
     def get_table(self, table_name: str, dict_return=False):
         resolved = self._resolve_table_name(table_name)
+
+        if resolved not in self.schemas:
+            raise ValueError(
+                f"Table '{table_name}' not found. Available tables: {list(self.schemas.keys())}"
+            )
+
         table = self.tables.get(resolved, OrderedDict())
 
         if dict_return:
             return table
 
         if not table:
-            return pd.DataFrame(columns=self.get_schema(resolved))
+            return pd.DataFrame(columns=self.schemas.get(resolved, []))
 
         return pd.DataFrame(table)
 
@@ -1202,10 +1192,56 @@ class RCSBPDB(Webserver):
         return self.tables
 
     def get_schema(self, table_name: str | None = None):
-        if table_name is None:
-            return self.schemas
-        resolved = self._resolve_table_name(table_name)
-        return self.schemas.get(resolved, [])
+        """
+        Return SQL-style CREATE TABLE schema text.
+
+        Parameters
+        ----------
+        table_name : str or None
+            If provided, return schema text for one table.
+            If None, return schema text for all loaded/known tables.
+        """
+        table_names = [self._resolve_table_name(table_name)] if table_name else list(self.schemas.keys())
+        schema_lines = []
+
+        for name in table_names:
+            if name not in self.schemas:
+                raise ValueError(
+                    f"Table '{table_name}' not found. Available tables: {list(self.schemas.keys())}"
+                )
+
+            table = self.tables.get(name, OrderedDict())
+            cols = []
+
+            for col_name in self.schemas[name]:
+                dtype = "TEXT"
+
+                values = table.get(col_name, []) if isinstance(table, dict) else []
+
+                for value in values:
+                    if value is None:
+                        continue
+
+                    if isinstance(value, bool):
+                        dtype = "BOOLEAN"
+                    elif isinstance(value, int):
+                        dtype = "INTEGER"
+                    elif isinstance(value, float):
+                        dtype = "REAL"
+
+                    break
+
+                cols.append(f"    {col_name} {dtype}")
+
+            create_stmt = (
+                f"CREATE TABLE {name} (\n"
+                + ",\n".join(cols)
+                + "\n);"
+            )
+
+            schema_lines.append(create_stmt)
+
+        return "\n\n".join(schema_lines)
 
     def num_tables(self):
         table_count = len(self.tables)
@@ -1302,6 +1338,8 @@ class RCSBPDB(Webserver):
         self._loaded = True
         return self.tables
 
+
+    ## DEPRECATING SOON
     def find(self, query_object, **kwargs):
         """
         Searches for all instances of query_object across all loaded tables.
@@ -1316,6 +1354,7 @@ class RCSBPDB(Webserver):
             + self.find_cell(query_object)
         )
 
+    ## DEPRECATING SOON
     def find_table(self, query_object, **kwargs):
         if not isinstance(query_object, str):
             raise TypeError("find_table() ERROR: query_object must be a string")
@@ -1324,7 +1363,7 @@ class RCSBPDB(Webserver):
 
         for table_name, table_data in self.tables.items():
             if query_object in table_name.lower():
-                val = ValueObject()
+                val = self.ValueObject()
                 val.t_name = table_name
                 val.c_name = list(table_data.keys())
                 val.value = table_data
@@ -1334,6 +1373,7 @@ class RCSBPDB(Webserver):
 
         return matches
 
+    ## DEPRECATING SOON
     def find_column(self, query_object, **kwargs):
         if not isinstance(query_object, str):
             raise TypeError("find_column() ERROR: query_object must be a string")
@@ -1343,7 +1383,7 @@ class RCSBPDB(Webserver):
         for table_name, table_data in self.tables.items():
             for col_name, col_data in table_data.items():
                 if query_object in col_name.lower():
-                    val = ValueObject()
+                    val = self.ValueObject()
                     val.t_name = table_name
                     val.c_name = [col_name]
                     val.value = col_data
@@ -1353,9 +1393,17 @@ class RCSBPDB(Webserver):
 
         return matches
 
-    def find_cell(self, query_object, **kwargs):
+    def find_cell(self, query_object, row=True, **kwargs):
         """
         Finds all cells that match the given query_object.
+
+        Parameters
+        ----------
+        query_object : Any
+            Value to search for.
+        row : bool, optional
+            If True, return full matching rows.
+            If False, return individual matching cells.
 
         Matching behavior:
         - Exact match for all data types
@@ -1363,6 +1411,7 @@ class RCSBPDB(Webserver):
         - String representation match for complex objects
         """
         matches = []
+        seen_rows = set()
 
         is_str_query = isinstance(query_object, str)
         query_lower = query_object.lower() if is_str_query else None
@@ -1374,9 +1423,14 @@ class RCSBPDB(Webserver):
             cols = list(table_data.keys())
             df = pd.DataFrame(table_data)
 
-            for row_idx, row in df.iterrows():
+            if df.empty:
+                continue
+
+            for row_idx, row_data in df.iterrows():
+                row_matched = False
+
                 for col in cols:
-                    cell = row[col]
+                    cell = row_data[col]
                     match = False
 
                     if (
@@ -1389,21 +1443,42 @@ class RCSBPDB(Webserver):
                         )
                     ):
                         match = True
-
                     elif is_str_query and isinstance(cell, (dict, list, tuple)):
                         cell_str = str(cell).lower()
+
                         if query_lower in cell_str:
                             match = True
 
-                    if match:
-                        val = ValueObject()
-                        val.t_name = table_name
-                        val.c_name = cols
-                        val.row_num = row_idx
-                        val.value = row.tolist()
-                        val.type = "cell"
+                    if not match:
+                        continue
 
-                        matches.append(val)
+                    if row:
+                        row_matched = True
+                        break
+
+                    val = self.ValueObject()
+                    val.t_name = table_name
+                    val.c_name = [col]
+                    val.row_num = int(row_idx)
+                    val.value = cell
+                    val.type = "cell"
+                    matches.append(val)
+
+                if row and row_matched:
+                    key = (table_name, int(row_idx))
+
+                    if key in seen_rows:
+                        continue
+
+                    seen_rows.add(key)
+
+                    val = self.ValueObject()
+                    val.t_name = table_name
+                    val.c_name = cols
+                    val.row_num = int(row_idx)
+                    val.value = row_data.to_dict()
+                    val.type = "row"
+                    matches.append(val)
 
         return matches
 
@@ -1444,12 +1519,12 @@ class RCSBPDB(Webserver):
                     filtered = self._apply_pandas_filter(df, query, operator, value)
 
                     for idx, row in filtered.iterrows():
-                        vo = ValueObject()
+                        vo = self.ValueObject()
                         vo.t_name = table_name
                         vo.c_name = list(df.columns)
                         vo.row_num = int(idx) + 1
                         vo.value = row.tolist()
-                        vo.type = "cell"
+                        vo.type = "relation"
                         matches.append(vo)
 
                 return matches
@@ -1485,12 +1560,12 @@ class RCSBPDB(Webserver):
                         )
 
                         for idx, row in filtered.iterrows():
-                            vo = ValueObject()
+                            vo = self.ValueObject()
                             vo.t_name = table_name
                             vo.c_name = list(df.columns)
                             vo.row_num = int(idx) + 1
                             vo.value = row.tolist()
-                            vo.type = "cell"
+                            vo.type = "relation"
                             matches.append(vo)
 
                     return matches
@@ -1549,25 +1624,19 @@ class RCSBPDB(Webserver):
             print(f"  - num of rows: {df.shape[0]}")
         print()
 
-    def display(self, table_name=None, num_rows=25, display_cols=None, **kwargs):
+    def display(self, table_name, num_rows=25, display_cols=None, **kwargs):
         """
-        Print data from a table.
+        Return a preview DataFrame from a table.
 
         Parameters
         ----------
         table_name : str
             Name of the table to display.
         num_rows : int, optional
-            Number of rows to print.
+            Number of rows to return.
         display_cols : list[str], optional
             Specific columns to display.
         """
-        if table_name is None:
-            raise ValueError(
-                "display() requires a table_name. "
-                f"Available tables: {self.list(True)}"
-            )
-
         resolved = self._resolve_table_name(table_name)
 
         if resolved not in self.schemas:
@@ -1592,7 +1661,10 @@ class RCSBPDB(Webserver):
 
             df = df[display_cols]
 
-        print(df.head(num_rows).to_string(index=False))
+        if num_rows:
+            df = df.head(num_rows)
+
+        return df
 
 
     def summary(self, table_name=None, *args, **kwargs):

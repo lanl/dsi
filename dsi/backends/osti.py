@@ -15,32 +15,6 @@ from dsi.backends.webserver import Webserver
 import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-# ----------------------------------------------------------------------
-# Value Object (used for search results)
-# ----------------------------------------------------------------------
-class ValueObject:
-    """
-    Container for search results returned by find* methods
-
-    Attributes
-    ----------
-    t_name : str
-        Table name
-    c_name : list
-        Column name(s)
-    row_num : int or None
-        Row index (if applicable)
-    value : any
-        Matched value
-    type : str
-        {'table', 'column', 'cell'}
-    """
-    def __init__(self):
-        self.t_name = ""
-        self.c_name = []
-        self.row_num = None
-        self.value = None
-        self.type = ""
 
 # ---------------------------------------------------------
 # OSTI Backend (Webserver - read only)
@@ -115,12 +89,14 @@ class OSTI(Webserver):
         self.base_url = base_url.rstrip("/")
 
         # OSTI public API does not require authentication,
-        # but we allow optional API key for future or private endpoints
-        self.headers = {}
+        # but we allow optional API key for future or private endpoints.
+        # Explicitly request JSON - without this, OSTI's API inconsistently
+        # (non-deterministically) returns XML for the same request.
+        self.headers = {"Accept": "application/json"}
         if self.api_key:
             self.headers["Authorization"] = self.api_key
 
-        # skip data retrieval if only checking connection to oceans11
+        # skip data retrieval if only checking connection to osti
         if kwargs.get("only_validate", False):
             return
 
@@ -711,8 +687,10 @@ class OSTI(Webserver):
         )
 
     # ----------------------------------------------------------------------
-    # Find Methods
+    # Search/Find Methods
     # ----------------------------------------------------------------------
+
+    ## DEPRECATING SOON
     def find(self, query_object, **kwargs):
         """
         Searches for all instances of `query_object` across the table, column, and cell levels.
@@ -747,6 +725,7 @@ class OSTI(Webserver):
         )
 
 
+    ## DEPRECATING SOON
     def find_table(self, query_object, **kwargs):
         """
         Finds all tables whose names contain the given query_object. Search is case-insensitive.
@@ -773,7 +752,7 @@ class OSTI(Webserver):
 
         for table_name, table_data in self._cache.items():
             if query_object.lower() in table_name.lower():
-                val = ValueObject()
+                val = self.ValueObject()
                 val.t_name = table_name
                 val.c_name = list(table_data.keys())
                 val.value = table_data
@@ -783,6 +762,7 @@ class OSTI(Webserver):
         return matches
 
 
+    ## DEPRECATING SOON
     def find_column(self, query_object, **kwargs):
         """
         Finds all columns whose names contain the given query_object. Search is case-insensitive.
@@ -810,7 +790,7 @@ class OSTI(Webserver):
         for table_name, table_data in self._cache.items():
             for col_name, col_data in table_data.items():
                 if query_object.lower() in col_name.lower():
-                    val = ValueObject()
+                    val = self.ValueObject()
                     val.t_name = table_name
                     val.c_name = [col_name]
                     val.value = col_data
@@ -890,7 +870,7 @@ class OSTI(Webserver):
                         match = True
 
                     if match:
-                        val = ValueObject()
+                        val = self.ValueObject()
                         val.t_name = table_name
                         val.row_num = row_idx
 
@@ -932,17 +912,12 @@ class OSTI(Webserver):
             - type : 'relation'
         """
         if not self._loaded or "records" not in self._cache:
-            raise RuntimeError(
-                "find_relation() ERROR: Cannot search an empty backend."
-            )
+            raise RuntimeError("find_relation() ERROR: Cannot search an empty backend.")
 
         df = pd.DataFrame(self._cache["records"])
 
         if column_name not in df.columns:
-            return (
-                f"'{column_name}' is not a column in this database. "
-                "Ensure the column is written first."
-            )
+            print(f"WARNING: '{column_name}' is not a column in this database. Ensure the column is written first.")
 
         operator, value = self._parse_relation(relation)
 
@@ -954,15 +929,12 @@ class OSTI(Webserver):
         )
 
         if filtered.empty:
-            return (
-                f"Could not find any rows where "
-                f" {column_name} {relation}  in this database."
-            )
+            print(f"WARNING: Could not find any rows where {column_name} {relation} in this database.")
 
         matches = []
 
         for idx, row in filtered.iterrows():
-            val = ValueObject()
+            val = self.ValueObject()
             val.t_name = "records"
             val.c_name = list(df.columns)
             val.row_num = int(idx) + 1

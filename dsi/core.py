@@ -5,14 +5,15 @@ import shutil
 import sys
 import tempfile
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from importlib import import_module
 from importlib.machinery import SourceFileLoader
 from itertools import product
 from pathlib import Path
-
 import pandas as pd
 from packaging import version
+
+from dsi.backends.backend import Backend
 
 # temporary check since pandas 3.0+ has unstable releases
 if version.parse(pd.__version__) >= version.parse("3.0.0"):
@@ -27,7 +28,7 @@ class Terminal:
     for more information.
     """
     BACKEND_PREFIX = ['dsi.backends']
-    BACKEND_IMPLEMENTATIONS = ['gufi', 'sqlite', 'duckdb', 'hpss', 'ndp', 'osti', 'oceans11', 'rcsbpdb', 'maglab']
+    BACKEND_IMPLEMENTATIONS = ['gufi', 'sqlite', 'duckdb', 'hpss', 'ndp', 'osti', 'oceans11', 'rcsbpdb', 'zenodo', 'denodo', 'maglab']
     PLUGIN_PREFIX = ['dsi.plugins']
     PLUGIN_IMPLEMENTATIONS = ['env', 'file_reader', 'file_writer', 'collection_reader', 'vtk_reader']
     VALID_ENV = ['Hostname', 'SystemKernel', 'GitInfo']
@@ -36,7 +37,7 @@ class Terminal:
     VALID_DATACARDS = ['DublinCoreDatacard', 'SchemaOrgDatacard', 'GoogleDatacard', 'GenesisDatacard']
     VALID_WRITERS = ['ER_Diagram', 'Table_Plot', 'Csv_Writer', 'Parquet_Writer']
     VALID_PLUGINS = VALID_ENV + VALID_READERS + VALID_WRITERS + VALID_DATACARDS
-    VALID_BACKENDS = ['Gufi', 'Sqlite', 'DuckDB', 'SqlAlchemy', 'HPSS', 'NDP', 'OSTI', 'Oceans11', 'RCSBPDB', 'Maglab']
+    VALID_BACKENDS = ['Gufi', 'Sqlite', 'DuckDB', 'SqlAlchemy', 'HPSS', 'NDP', 'OSTI', 'Oceans11', 'RCSBPDB', 'Zenodo', 'Denodo', 'Maglab']
     VALID_MODULES = VALID_PLUGINS + VALID_BACKENDS
     VALID_MODULE_FUNCTIONS = {'plugin': ['reader', 'writer'],
                               'backend': ['back-read', 'back-write']}
@@ -105,6 +106,8 @@ class Terminal:
                 level=logging.INFO                                  # Minimum log level to capture
             )
 
+
+
     def list_available_modules(self, mod_type):
         """
         List available DSI modules of an arbitrary module type.
@@ -122,6 +125,8 @@ class Terminal:
             class_collector.extend([x for x in dir(classlist) if x in self.VALID_MODULES])
         return (class_collector)
 
+
+
     def load_module(self, mod_type, mod_name, mod_function, **kwargs):
         """
         Load a DSI module from the available Plugin and Backend module collection.
@@ -138,7 +143,7 @@ class Terminal:
         if self.debug_level != 0:
             self.logger.info("-------------------------------------")
             self.logger.info(f"Loading {mod_name} {mod_function} {mod_type}")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
         if mod_type not in ["plugin", "backend"]:
             if self.debug_level != 0:
                 self.logger.error("Your module type was not a 'plugin' or 'backend'")
@@ -188,7 +193,8 @@ class Terminal:
                             self.logger.error(f'Original error: {e!s}')
                         raise ValueError(f'The kwargs for {mod_name} {mod_function} {mod_type} were incorrect. Check the class again') from e
 
-                    run_start = datetime.now(timezone.utc)
+                    run_start = datetime.now(UTC)
+                    run_start = datetime.now(UTC)
                     if self.debug_level != 0:
                         self.logger.info("   Activating this reader in load_module")
 
@@ -251,7 +257,7 @@ class Terminal:
                                             self.logger.error(f"   Cannot have a different set of units for column {c_name} in {t_name}")
                                         raise TypeError(f"Cannot have a different set of units for column {c_name} in {t_name}")
                                     visited[key] = unit
-                    run_end = datetime.now(timezone.utc)
+                    run_end = datetime.now(UTC)
                     if self.debug_level != 0:
                         self.logger.info(f"   Activated this reader with runtime: {run_end-run_start}")
 
@@ -284,20 +290,16 @@ class Terminal:
                         if mod_type == "backend":
                             self.loaded_backends.append(class_object)
                     except Exception as e:
-                        if "runTable flag is only valid" in str(e):
-                            if self.debug_level != 0:
-                                self.logger.error(str(e))
-                            raise
                         if self.debug_level != 0:
-                            self.logger.error(f'Specified parameters for {mod_name} {mod_function} {mod_type} were incorrect. Check the class again')
-                        raise ValueError(f'Specified parameters for {mod_name} {mod_function} {mod_type} were incorrect. Check the class again')
+                            self.logger.error(str(e))
+                        raise
                 
                 if not self.user_wrapper:
                     if mod_type == "backend":
                         print(f'{mod_name} {mod_function} {mod_type} loaded successfully.')
                     else:
                         print(f'{mod_name} {mod_type} {mod_function} loaded successfully.')
-                end = datetime.now(timezone.utc)
+                end = datetime.now(UTC)
                 if self.debug_level != 0:
                     self.logger.info(f"{mod_name} {mod_function} {mod_type} loaded successfully.")
                     self.logger.info(f"Runtime: {end-start}")
@@ -310,6 +312,8 @@ class Terminal:
                 self.logger.error("Plugin/Backend not found in VALID_PLUGINS/VALID_BACKENDS")
             raise NotImplementedError('Hint: Did you declare your Plugin/Backend in VALID_PLUGINS/VALID_BACKENDS?')
 
+
+
     def unload_module(self, mod_type, mod_name, mod_function):
         """
         Unloads a specific DSI module from the active_modules collection.
@@ -319,7 +323,7 @@ class Terminal:
         if self.debug_level != 0:
             self.logger.info("-------------------------------------")
             self.logger.info(f"Unloading {mod_name} {mod_function} {mod_type}")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
 
         if mod_type not in ["plugin", "backend"]:
             if self.debug_level != 0:
@@ -344,7 +348,7 @@ class Terminal:
                 self.loaded_backends.pop(loaded_index)
             self.active_modules[mod_function].pop(last_loaded)
             print(f"{mod_name} {mod_type} {mod_function} unloaded successfully.")
-            end = datetime.now(timezone.utc)
+            end = datetime.now(UTC)
             if self.debug_level != 0:
                 self.logger.info(f"{mod_name} {mod_function} {mod_type} unloaded successfully.")
                 self.logger.info(f"Runtime: {end-start}")
@@ -352,6 +356,8 @@ class Terminal:
             print(f"WARNING: {mod_name} {mod_type} {mod_function} could not be found in active_modules. No action taken.")
             if self.debug_level != 0:
                 self.logger.warning(f"{mod_name} {mod_function} {mod_type} could not be found in active_modules. No action taken.")
+
+
 
     def add_external_python_module(self, mod_type, mod_name, mod_path):
         """
@@ -366,6 +372,8 @@ class Terminal:
         self.module_collection[mod_type][mod_name] = mod
         self.VALID_MODULES.append(mod_name)
 
+
+
     def list_loaded_modules(self):
         """
         List DSI modules which have already been loaded.
@@ -373,6 +381,8 @@ class Terminal:
         These Plugins and Backends are active or ready to execute a post-processing task.
         """
         return (self.active_modules)
+
+
 
     def transload(self, **kwargs):
         """
@@ -386,7 +396,7 @@ class Terminal:
         for obj in self.active_modules['writer']:
             self.logger.info("-------------------------------------")
             self.logger.info(f"Transloading {obj.__class__.__name__} {'writer'}")
-            start = datetime.now(timezone.utc)
+            start = datetime.now(UTC)
 
             tester = 0
             if sys.gettrace() is None:
@@ -409,7 +419,7 @@ class Terminal:
                 sys.settrace(None) # ends trace to prevent large overhead
 
             used_writers.append(obj)
-            end = datetime.now(timezone.utc)
+            end = datetime.now(UTC)
             self.logger.info(f"Runtime: {end-start}")
         unused_writers = list(set(self.active_modules["writer"]) - set(used_writers))
         if len(unused_writers) > 0:
@@ -419,6 +429,8 @@ class Terminal:
             print(f"WARNING: These writers were not transloaded: {unused_writers}")
         else:
             self.active_modules["writer"] = []
+
+
 
     def artifact_handler(self, interaction_type, query = None, **kwargs):
         """
@@ -462,16 +474,16 @@ class Terminal:
                 if self.debug_level != 0:
                     self.logger.info("-------------------------------------")
                     self.logger.info(f"{obj.__class__.__name__} backend - {interaction_type.upper()} the data")
-                start = datetime.now(timezone.utc)
+                start = datetime.now(UTC)
                 parent_class = obj.__class__.__bases__[0].__name__
                 if self.backup_db and parent_class == "Filesystem" and os.path.getsize(obj.filename) > 100:
                     if self.debug_level != 0:
                         self.logger.info(f"   Creating backup file before ingesting data into the {obj.__class__.__name__} backend")
-                    backup_start = datetime.now(timezone.utc)
-                    timestamp = datetime.now(timezone.utc).strftime("%Y_%m_%d_%H_%M_%S")
+                    backup_start = datetime.now(UTC)
+                    timestamp = datetime.now(UTC).strftime("%Y_%m_%d_%H_%M_%S")
                     backup_file = obj.filename[:obj.filename.rfind('.')] + f".backup_{timestamp}" + obj.filename[obj.filename.rfind('.'):]
                     shutil.copyfile(obj.filename, backup_file)
-                    backup_end = datetime.now(timezone.utc)
+                    backup_end = datetime.now(UTC)
                     if self.debug_level != 0:
                         self.logger.info(f"   Backup file runtime: {backup_end-backup_start}")
 
@@ -493,7 +505,7 @@ class Terminal:
                 if tester == 1:
                     sys.settrace(None) # ends trace to prevent large overhead
                 operation_success = True
-                end = datetime.now(timezone.utc)
+                end = datetime.now(UTC)
                 self.logger.info(f"Runtime: {end-start}")
         if interaction_type in ['ingest'] and len(self.active_modules['back-read']) > 0:
             backread_active = True
@@ -504,7 +516,7 @@ class Terminal:
         if interaction_type not in ['ingest', "process"] and self.debug_level != 0:
             self.logger.info("-------------------------------------")
             self.logger.info(f"{first_backend.__class__.__name__} backend - {interaction_type.upper()} the data")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
         if interaction_type in ['query']:
             # TODO query all backends together
             if self.valid_backend(first_backend):
@@ -559,11 +571,19 @@ class Terminal:
                 raise RuntimeError("First loaded backend needs to have data to be able to process data to DSI")
 
         if operation_success:
-            end = datetime.now(timezone.utc)
+            end = datetime.now(UTC)
             if self.debug_level != 0:
                 self.logger.info(f"Runtime: {end-start}")
-            if interaction_type in ['query'] and query_data is not None:
-                return query_data
+            if interaction_type in ['query']:
+                # query can return df/dict (from normal query), list of ValueObjects (from find_relation/find_cell), None (sql update query)
+                is_other_query_return = isinstance(query_data, list) and all(isinstance(x, Backend.ValueObject) for x in query_data)
+                if query_data is None or isinstance(query_data, (pd.DataFrame, OrderedDict)) or is_other_query_return:
+                    return query_data
+                else:
+                    msg = "Query returned an unexpected data type. Please check the backend's query_artifacts() implementation."
+                    if self.debug_level != 0:
+                        self.logger.error(msg)
+                    raise TypeError(msg)
         else:
             not_run_msg = None
             if backread_active:
@@ -573,6 +593,8 @@ class Terminal:
             if self.debug_level != 0:
                 self.logger.error(not_run_msg)
             raise NotImplementedError(not_run_msg)
+
+
 
     def get_table(self, table_name, dict_return = False):
         """
@@ -597,7 +619,7 @@ class Terminal:
             if self.debug_level != 0:
                 self.logger.error("First loaded backend needs to have data to be able to get a table")
             raise RuntimeError("First loaded backend needs to have data to be able to get a table")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
         
         try:
             output = backend.get_table(table_name, dict_return)
@@ -606,12 +628,14 @@ class Terminal:
                 self.logger.error(f"Get_Table() Error: {e!s}")
             raise
         
-        end = datetime.now(timezone.utc)
+        end = datetime.now(UTC)
         if self.debug_level != 0:
             self.logger.info(f"Runtime: {end-start}")
 
         if output is not None and isinstance(output, (pd.DataFrame, OrderedDict)):
             return output
+
+
 
     def get_schema(self):
         """
@@ -632,16 +656,19 @@ class Terminal:
             if self.debug_level != 0:
                 self.logger.error("First loaded backend needs to have data to get its structural schema")
             raise RuntimeError("First loaded backend needs to have data to get its structural schema")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
 
         output = backend.get_schema()
 
-        end = datetime.now(timezone.utc)
+        end = datetime.now(UTC)
         if self.debug_level != 0:
             self.logger.info(f"Runtime: {end-start}")
 
         return output
 
+
+
+    ## DEPRECATING SOON - USE QUERY INSTEAD
     def find(self, query_object):
         """
         Find all instances of `query_object` across all tables, columns, and cells in the first loaded backend.
@@ -667,10 +694,13 @@ class Terminal:
             if self.debug_level != 0:
                 self.logger.error("Error in find all function: First loaded backend needs to have data to be able to find data from it")
             raise RuntimeError("Error in find all function: First loaded backend needs to have data to be able to find data from it")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
         return_object = backend.find(query_object)
         return self.find_helper(query_object, return_object, start, "")
 
+
+
+    ## DEPRECATING SOON - USE QUERY INSTEAD
     def find_table(self, query_object):
         """
         Find all tables whose name matches `query_object` in the first loaded backend.
@@ -696,10 +726,13 @@ class Terminal:
             if self.debug_level != 0:
                 self.logger.error("Error in find table function: First loaded backend needs to have data to be able to find data from it")
             raise RuntimeError("Error in find table function: First loaded backend needs to have data to be able to find data from it")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
         return_object = backend.find_table(query_object)
         return self.find_helper(query_object, return_object, start, "table ")
 
+
+
+    ## DEPRECATING SOON - USE QUERY INSTEAD
     def find_column(self, query_object, range = False):
         """
         Find all columns whose name matches `query_object` in the first loaded backend.
@@ -730,10 +763,13 @@ class Terminal:
             if self.debug_level != 0:
                 self.logger.error("Error in find column function: First loaded backend needs to have data to be able to find data from it")
             raise RuntimeError("Error in find column function: First loaded backend needs to have data to be able to find data from it")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
         return_object = backend.find_column(query_object, range=range)
         return self.find_helper(query_object, return_object, start, "column ")
 
+
+
+    ## Deprecating soon -- backend function still exists, but is within query_artifacts now
     def find_cell(self, query_object, row = False):
         """
         Find all cells that match the `query_object` in the first loaded backend.
@@ -764,10 +800,13 @@ class Terminal:
             if self.debug_level != 0:
                 self.logger.error("First loaded backend needs to have data to be able to find data from it")
             raise RuntimeError("First loaded backend needs to have data to be able to find data from it")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
         return_object = backend.find_cell(query_object, row=row)
         return self.find_helper(query_object, return_object, start, "cell ")
 
+
+
+    ## DEPRECATING SOON -- ALL FIND FUNCTIONS DEPRECATED OR WITHIN QUERY NOW
     # Internal function to return found objects or print errors.
     def find_helper(self, query_object, return_object, start, find_type):
         """
@@ -782,11 +821,14 @@ class Terminal:
                 self.logger.warning(return_object)
             print("WARNING:", return_object)
             return_object = None
-        end = datetime.now(timezone.utc)
+        end = datetime.now(UTC)
         if self.debug_level != 0:
             self.logger.info(f"Runtime: {end-start}")
         return return_object
 
+
+
+    ## Deprecating soon -- backend function still exists, but is within query_artifacts now
     def find_relation(self, query_object):
         """
         Finds all rows in the first table of the first loaded backend that satisfy a column-level condition.
@@ -814,7 +856,7 @@ class Terminal:
             if self.debug_level != 0:
                 self.logger.error("First loaded backend needs to have data to be able to find data from it")
             raise RuntimeError("First loaded backend needs to have data to be able to find data from it")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
 
         if not isinstance(query_object, str):
             raise TypeError("`query_object` must be a string")
@@ -894,10 +936,12 @@ class Terminal:
             for cond_query in return_object:
                 print(f" - {cond_query}")
             return_object = None
-        end = datetime.now(timezone.utc)
+        end = datetime.now(UTC)
         if self.debug_level != 0:
             self.logger.info(f"Runtime: {end-start}")
         return return_object
+
+
 
     def overwrite_table(self, table_name, collection, backup = False):
         """
@@ -934,7 +978,7 @@ class Terminal:
             if self.debug_level != 0:
                 self.logger.error("First loaded backend needs to have data to be able to overwrite its data")
             raise RuntimeError("First loaded backend needs to have data to be able to overwrite its data")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
 
         list_names = isinstance(table_name, list) and all(isinstance(name, str) for name in table_name)
         if not isinstance(table_name, str) and not list_names:
@@ -959,12 +1003,12 @@ class Terminal:
         if backup:
             if self.debug_level != 0:
                 self.logger.info(f"   Creating backup file before overwriting data in the {backend.__class__.__name__} backend")
-            backup_start = datetime.now(timezone.utc)
+            backup_start = datetime.now(UTC)
             extension = backend.filename.rfind('.')
-            timestamp = datetime.now(timezone.utc).strftime("%Y_%m_%d_%H_%M_%S")
+            timestamp = datetime.now(UTC).strftime("%Y_%m_%d_%H_%M_%S")
             backup_file = backend.filename[:extension] + f".backup_{timestamp}" + backend.filename[extension:]
             shutil.copyfile(backend.filename, backup_file)
-            backup_end = datetime.now(timezone.utc)
+            backup_end = datetime.now(UTC)
             if self.debug_level != 0:
                 self.logger.info(f"   Backup file creation runtime: {backup_end-backup_start}")
 
@@ -975,9 +1019,11 @@ class Terminal:
                 self.logger.error(f"Overwrite_table() error: {e!s}")
             raise
         
-        end = datetime.now(timezone.utc)
+        end = datetime.now(UTC)
         if self.debug_level != 0:
             self.logger.info(f"Runtime: {end-start}")
+
+
 
     def list(self, collection = False):
         """
@@ -999,16 +1045,18 @@ class Terminal:
             if self.debug_level != 0:
                 self.logger.error("First loaded backend needs to have data to be able to list its data")
             raise RuntimeError("First loaded backend needs to have data to be able to list its data")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
 
         table_list = backend.list(collection)
 
-        end = datetime.now(timezone.utc)
+        end = datetime.now(UTC)
         if self.debug_level != 0:
             self.logger.info(f"Runtime: {end-start}")
 
         if collection:
             return table_list
+
+
 
     def summary(self, table_name = None, collection = False):
         """
@@ -1038,7 +1086,7 @@ class Terminal:
             if self.debug_level != 0:
                 self.logger.error("First loaded backend needs to have data to be able to summarize its data")
             raise RuntimeError("First loaded backend needs to have data to be able to summarize its data")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
 
         try:
             output = backend.summary(table_name)
@@ -1047,7 +1095,7 @@ class Terminal:
                 self.logger.error(f"Summary error: {e!s}")
             raise
 
-        end = datetime.now(timezone.utc)
+        end = datetime.now(UTC)
         if self.debug_level != 0:
             self.logger.info(f"Runtime: {end-start}")
 
@@ -1070,6 +1118,8 @@ class Terminal:
         else:
             raise ValueError("Returned object from the first loaded backend's summary() is incorrectly structured")
 
+
+
     def num_tables(self, **kwargs):
         """
         Prints number of tables in the first loaded backend
@@ -1086,15 +1136,17 @@ class Terminal:
             if self.debug_level != 0:
                 self.logger.error("First loaded backend needs to have data to be able to get its number of tables")
             raise RuntimeError("First loaded backend needs to have data to be able to get its number of tables")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
 
         count = backend.num_tables(**kwargs)
 
-        end = datetime.now(timezone.utc)
+        end = datetime.now(UTC)
         if self.debug_level != 0:
             self.logger.info(f"Runtime: {end-start}")
 
         return count
+
+
 
     def display(self, table_name, num_rows = 25, display_cols = None):
         """
@@ -1123,7 +1175,7 @@ class Terminal:
             if self.debug_level != 0:
                 self.logger.error("First loaded backend needs to have data to be able to display its data")
             raise RuntimeError("First loaded backend needs to have data to be able to display its data")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
 
         if not isinstance(table_name, str):
             raise TypeError("Input 'table_name' must be a string")
@@ -1141,7 +1193,7 @@ class Terminal:
                 self.logger.error(f"Display error: {e!s}")
             raise
 
-        end = datetime.now(timezone.utc)
+        end = datetime.now(UTC)
         if self.debug_level != 0:
             self.logger.info(f"Runtime: {end-start}")
 
@@ -1176,21 +1228,23 @@ class Terminal:
         if self.debug_level != 0:
             self.logger.info("-------------------------------------")
             self.logger.info("Returning current abstraction")
-        start = datetime.now(timezone.utc)
+        start = datetime.now(UTC)
         if table_name is not None and table_name not in self.active_metadata.keys():
             if self.debug_level != 0:
                 self.logger.error(f"{table_name} not in current abstraction")
             raise ValueError(f"{table_name} not in current abstraction")
         if table_name is not None:
-            end = datetime.now(timezone.utc)
+            end = datetime.now(UTC)
             if self.debug_level != 0:
                 self.logger.info(f"Runtime: {end-start}")
             return self.active_metadata[table_name]
         else:
-            end = datetime.now(timezone.utc)
+            end = datetime.now(UTC)
             if self.debug_level != 0:
                 self.logger.info(f"Runtime: {end-start}")
             return self.active_metadata
+
+
 
     def update_abstraction(self, table_name, table_data):
         """
@@ -1220,6 +1274,8 @@ class Terminal:
             self.active_metadata[table_name] = table_data
         elif isinstance(table_data, pd.DataFrame):
             self.active_metadata[table_name] = OrderedDict(table_data.to_dict(orient='list'))
+
+
 
     def close(self):
         """
@@ -1251,6 +1307,8 @@ class Terminal:
             self.active_modules[func] = []
             self.loaded_backends = []
 
+
+
     # Internal function to identify if an input file is a DSI-compatible backend
     def identify_backend(self, filename):
         if not os.path.exists(filename) or not os.path.isfile(filename):
@@ -1270,18 +1328,9 @@ class Terminal:
             raise
         return None
 
-    # Internal function to return input string as either int, float or still a string
-    def check_type(self, text):
-        try:
-            _ = int(text)
-            return int(text)
-        except ValueError:
-            try:
-                _ = float(text)
-                return float(text)
-            except ValueError:
-                return text
 
+
+    # DEPRECATING SOON -- IS DEFINED IN BACKEND.PY NOW
     # helper function to manually parse relation input to see if its valid
     def manual_string_parsing(self, query):
         # splits on double quotes not within any single quotes
@@ -1324,7 +1373,9 @@ class Terminal:
             parts.append(buffer.strip())
 
         return parts
-    
+
+
+
     def table_print_helper(self, headers, rows, max_rows, num_rows=25, max_col_width=50):
         """
         Print table with:
@@ -1394,33 +1445,7 @@ class Terminal:
                 print(f"  ... showing {num_rows} of {max_rows} rows")
                 break
 
-    # # Internal function used to manually print a table cleanly
-    # def table_print_helper(self, headers, rows, max_rows, num_rows=25):
-    #     # Determine max width for each column
-    #     col_widths = [
-    #         max(
-    #             len(str(h)),
-    #             max((len(str(r[i])) for r in rows if i < len(r)), default=0)
-    #         )
-    #         for i, h in enumerate(headers)
-    #     ]
 
-    #     # Print header
-    #     header_row = " | ".join(f"{headers[i]:<{col_widths[i]}}" for i in range(len(headers)))
-    #     print("\n" + header_row)
-    #     print("-" * len(header_row))
-
-    #     # Print each row
-    #     count = 0
-    #     for row in rows:
-    #         print(" | ".join(
-    #             f"{str(row[i]):<{col_widths[i]}}" for i in range(len(headers)) if i < len(row)
-    #         ))
-
-    #         count += 1
-    #         if count == num_rows:
-    #             print(f"  ... showing {num_rows} of {max_rows} rows")
-    #             break
 
     # Internal function used to get line numbers from return statements - SHOULD NOT be called by users
     def trace_function(self, frame, event, arg):
@@ -1430,6 +1455,8 @@ class Terminal:
             return_line_number = frame.f_lineno # Get line number
             original_file = frame.f_code.co_filename # Get file name
         return self.trace_function
+
+
 
     # Internal function used to check if a backend has data
     def valid_backend(self, backend):
@@ -1446,50 +1473,28 @@ class Terminal:
                     return True
                 return False
         elif parent_name == "Webserver":
-            if backend.__class__.__name__ == "NDP":
-                # NDP is valid if data is loaded and connection works
-                if not backend._loaded:
-                    return False
-                
-                if backend.validate_connection():
-                    return True
-                else:
-                    if self.debug_level != 0:
-                        self.logger.warning("NDP backend connection failed")
-                    return False
-            if backend.__class__.__name__ == "OSTI":
-                # OSTI is valid if data is loaded and connection works
-                if not backend._loaded:
-                    return False
-                
-                if backend.validate_connection():
-                    return True
-                else:
-                    if self.debug_level != 0:
-                        self.logger.warning("OSTI backend connection failed")
-                    return False
-            if backend.__class__.__name__ == "RCSBPDB":
-                # RCSBPDB is valid if data is loaded and RCSB connection works
-                if not backend._loaded:
-                    return False
+            # webserver backends are valid if data is loaded and connection works
+            if not backend._loaded:
+                return False
 
-                if backend.validate_connection():
-                    return True
-                else:
-                    if self.debug_level != 0:
-                        self.logger.warning("RCSBPDB backend connection failed.")
-            if backend.__class__.__name__ == "Oceans11":
-                # Oceans11 is valid if data is loaded and connection works
-                if not backend._loaded:
-                    return False
-                
+            if backend.__class__.__name__ == "Oceans11":                
                 if backend.validate_connection(only_validate=True) and backend.catalog_path is not None:
                     return True
                 else:
                     if self.debug_level != 0:
                         self.logger.warning("Oceans11 backend connection failed")
                     return False
+
+            # for all other dsi-supported and external webserver backends
+            if backend.validate_connection():
+                return True
+            else:
+                if self.debug_level != 0:
+                    self.logger.warning(f"{backend.__class__.__name__} backend connection failed")
+                return False
         return True
+
+
 
     # Internal function that returns if a user can create a file/db in a specified location
     def can_create_file_here(self, dir = "."):

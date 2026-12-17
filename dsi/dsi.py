@@ -4,6 +4,8 @@ from dsi.backends.osti import OSTI
 from dsi.backends.rcsbpdb import RCSBPDB
 from dsi.backends.oceans11 import Oceans11
 from dsi.backends.maglab import Maglab
+from dsi.backends.zenodo import Zenodo
+from dsi.backends.denodo import Denodo
 from collections import OrderedDict
 import numpy as np
 import pandas as pd
@@ -18,7 +20,10 @@ from datetime import datetime
 import inspect
 
 import warnings
+
 warnings.filterwarnings("ignore", category=FutureWarning)
+from urllib3.exceptions import InsecureRequestWarning
+warnings.filterwarnings("ignore", category=InsecureRequestWarning)
 
 logger = logging.getLogger(__name__)
 
@@ -47,11 +52,12 @@ class DSI:
                 - If backend_name = "RCSBPDB" → No filename input (read-only backend)
                 - If backend_name = "Oceans11" → No filename input (read-only backend)
                 - If backend_name = "Maglab" → No filename input (read-only backend)
-
+                - If backend_name = "Zenodo" → No filename input (read-only backend)
+                - If backend_name = "Denodo" → No filename input (read-only backend)
         `backend_name` : str, optional, default is "Sqlite".
             Name of the backend to activate.
 
-            If using a DSI-supported backend, must be either "Sqlite", "DuckDB", "NDP", "OSTI", "Oceans11", "RCSBPDB", or "Maglab".
+            If using a DSI-supported backend, must be either "Sqlite", "DuckDB", "NDP", "OSTI", "Oceans11", "Zenodo", "Denodo" or "RCSBPDB".
 
             If using an external backend, provide the relative path to the Python module with the backend.
         """
@@ -116,7 +122,6 @@ class DSI:
                 self.t.add_external_python_module('backend', external_backend_name, backend_name)
                 self.t.load_module('backend', external_backend_name, 'back-write', **updated, **kwargs)
             except Exception as e:
-                logger.error(f"backend ERROR: {e}", exc_info=True)
                 if e.args:
                     e.args = (f'backend ERROR: {str(e.args[0])}',) + e.args[1:]
                 raise
@@ -124,8 +129,10 @@ class DSI:
         else:
             backend_module = self.t.module_collection['backend'].get(f"dsi.backends.{backend_name.lower()}")
             if backend_module is None:
+                if backend_name.lower() == "duckdb":
+                    raise RuntimeError("To use the DuckDB backend, download the DuckDB package with 'pip install duckdb'")
                 raise RuntimeError("Please check the 'backend_name' argument as it is not supported by DSI\n"
-                                    "Eligible backend_names are: Sqlite, DuckDB, NDP, OSTI, Oceans11, RCSBPDB, Maglab")
+                                    "Eligible backend_names are: Sqlite, DuckDB, NDP, OSTI, Oceans11, RCSBPDB, Zenodo, Maglab")
             
             backend_class = next(cls for name, cls in inspect.getmembers(backend_module, inspect.isclass)
                                  if cls.__module__ == backend_module.__name__ and cls.__name__.lower() == backend_name.lower())
@@ -134,7 +141,7 @@ class DSI:
             except AttributeError:
                 raise RuntimeError(f"'{backend_class.__name__}' is missing required class variable 'read_only'") from None
             
-            # Handle in-memory backends (NDP, OSTI, Oceans11)
+            # Handle in-memory backends (NDP, OSTI, Oceans11, RCSBPDB, Zenodo and Denodo)
             if self.read_only_flag:
                 self.database_name = None
 
@@ -169,14 +176,19 @@ class DSI:
                 elif backend_name.lower() == "maglab":
                     backend_name = "Maglab"
                     query_params = kwargs.pop("params", {})
+                elif backend_name.lower() == "zenodo":
+                    backend_name = "Zenodo"
+                    query_params = kwargs.pop("params", {})
+                elif backend_name.lower() == "denodo":
+                    backend_name = "Denodo"
+                    query_params = kwargs.pop("params", {})
                 else:
-                    raise NotImplementedError("The currently supported read-only backends are NDP, OSTI, RCSBPDB, Oceans11 and Maglab")
+                    raise NotImplementedError("The currently supported read-only backends are NDP, OSTI, RCSBPDB, Zenodo, Denodo and Oceans11")
                 
                 try:
                     # Pass query params as 'params' argument
                     self.t.load_module('backend', backend_name, 'back-read', params=query_params, **kwargs)
                 except Exception as e:
-                    logger.error(f"backend ERROR: {e}", exc_info=True)
                     if e.args:
                         e.args = (f"backend ERROR: {str(e.args[0])}",) + e.args[1:]
                     raise
@@ -215,11 +227,10 @@ class DSI:
                     elif backend_name.lower() == 'duckdb':
                         self.t.load_module('backend','DuckDB','back-write', filename=filename, **kwargs)
                 except Exception as e:
-                    logger.error(f"backend ERROR: {e}", exc_info=True)
                     if e.args:
                         e.args = (f"backend ERROR: {str(e.args[0])}",) + e.args[1:]
                     raise
-        
+
         self.main_backend_obj = self.t.loaded_backends[0]
         if backend_name.lower() == "duckdb":
             backend_name = "DuckDB"
@@ -230,7 +241,7 @@ class DSI:
             msg = f"Created an instance of DSI with the {backend_name} backend: {filename}"
         else:
             msg = "Created an instance of DSI"
-        
+        self.vcs = None
         logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
 
 
@@ -252,12 +263,18 @@ class DSI:
         n = RCSBPDB(only_validate=True)
         if n.validate_connection():
             print("RCSBPDB : Read-only metadata backend for discovering and querying RCSBPDB/RCSB structure metadata.")
+        n = Denodo(only_validate=True)
+        if n.validate_connection():
+            print("Denodo : Read-only metadata backend for discovering and querying Denodo Data Catalog views.")
         n = Oceans11(only_validate=True)
         if n.validate_connection(only_validate=True):
             print("Oceans11 : Read-only data catalog backend for discovering and querying Oceans11 (DSI-based) open data resources.")
         n = Maglab(only_validate=True)
         if n.validate_connection():
             print("Maglab : Read-only metadata backend for discovering and querying MagLab datasets published on OSF.")
+        n = Zenodo(only_validate=True)
+        if n.validate_connection():
+            print("Zenodo : Read-only metadata backend for discovering and querying public Zenodo records.")
         print()
 
 
@@ -481,15 +498,18 @@ class DSI:
                     self.t.load_module('plugin', 'VTK_Reader', 'reader', filenames=data_sources, table_name=table_name, **kwargs)
                 elif reader_name.lower() == "cloverleaf":
                     self.t.load_module('plugin', 'Cloverleaf', 'reader', folder_path=data_sources, **kwargs)
-                elif reader_name.lower() == "collection" and isinstance(data_sources, dict):
-                    self.t.load_module('plugin', 'Dictionary', 'reader', collection=data_sources, table_name=table_name, **kwargs)
-                    if isinstance(data_sources, OrderedDict):
-                        data_sources = "the Ordered Dict"
+                elif reader_name.lower() == "collection":
+                    if isinstance(data_sources, dict):
+                        self.t.load_module('plugin', 'Dictionary', 'reader', collection=data_sources, table_name=table_name, **kwargs)
+                        if isinstance(data_sources, OrderedDict):
+                            data_sources = "the Ordered Dict"
+                        else:
+                            data_sources = "the dictionary"
+                    elif isinstance(data_sources, pd.DataFrame):
+                        self.t.load_module('plugin', 'Dataframe', 'reader', collection=data_sources, table_name=table_name, **kwargs)
+                        data_sources = "the pandas DataFrame"
                     else:
-                        data_sources = "the dictionary"
-                elif reader_name.lower() == "collection" and isinstance(data_sources, pd.DataFrame):
-                    self.t.load_module('plugin', 'Dataframe', 'reader', collection=data_sources, table_name=table_name, **kwargs)
-                    data_sources = "the pandas DataFrame"
+                        raise TypeError("Input object for the 'Collection' reader must be a dictionary or pandas DataFrame")
                 else:
                     raise RuntimeError("Please check your spelling of the 'reader_name' argument as it does not exist in DSI\n"
                                        "                            View eligible readers in the output of `list_readers()`")
@@ -555,45 +575,112 @@ class DSI:
             raise RuntimeError("ERROR: Cannot query() until all associated data is loaded after a complex schema")
         if not self.t.valid_backend(self.main_backend_obj):
             raise RuntimeError("ERROR: Cannot query() on an empty backend. Please ensure there is data in it.")
-        if self.read_only_flag and collection and update:
-            print("query() WARNING: The returned collection object will include an extra DSI metadata column")
-        
+        if self.read_only_flag and update:
+            backend_name = self.main_backend_obj.__class__.__name__
+            raise RuntimeError(f"{backend_name} is a read-only backend. Data cannot be updated.")
+
         output = None
         try:
             f = io.StringIO()
             with redirect_stdout(f):
-                df = self.t.artifact_handler(interaction_type='query', query=statement, **kwargs)
+                query_data = self.t.artifact_handler(interaction_type='query', query=statement, **kwargs)
             output = f.getvalue()
         except Exception as e:
             new_args = (f"query() ERROR: {e}",) + e.args[1:]
             raise type(e)(*new_args) from None
 
-        if df is None:
-            return
-        
-        if df.empty:
-            msg = output if output else "WARNING: input query returned no data. Please check again."
-            logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
-            return df
-        if not collection:
-            print(f"Printing the result of the query: {statement}")
-            headers = df.columns.tolist()
-            rows = df.values.tolist()
-            clean_rows = [
-                [None if isinstance(x, float) and math.isnan(x) else x for x in row]
-                for row in rows
-            ]
-            self.t.table_print_helper(headers, clean_rows, len(clean_rows))
-            print()
-        else:
-            msg = f"Storing the result of the query: {statement} as a collection"
+        # this is warning output check
+        if output and "WARNING" in output:
+            warn_msg = output[output.find("WARNING"):]            
+            msg = "\n" + warn_msg.replace("database", "backend")
             logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
 
-            if update:
-                df.insert(0, "dsi_table_name", df.attrs["table_name"])
-                msg2 = "Note: Includes 'dsi_table_name' column for dsi.update(); DO NOT modify. Drop if not updating data."
-                logger.log(logging.INFO, msg2) if self.silence_messages else print(msg2)
-            return df
+            if isinstance(query_data, pd.DataFrame) and query_data.empty:
+                return query_data
+            return None
+
+        # if user does SQL update/alter query, it returns None
+        if query_data is None:
+            return
+
+        # query_artifacts --> whether sql or dictionary input, both return a df
+        if isinstance(query_data, pd.DataFrame):
+            # COMMENTING OUT BECAUSE IT IS APPLIED ABOVE
+            # if query_output.empty:
+            #     msg = output if output else "WARNING: input query returned no data. Please check again."
+            #     logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
+            #     return query_output
+            if not collection:
+                print(f"Printing the result of the query: {statement}")
+                headers = query_data.columns.tolist()
+                rows = query_data.values.tolist()
+                clean_rows = [
+                    [None if isinstance(x, float) and math.isnan(x) else x for x in row]
+                    for row in rows
+                ]
+                self.t.table_print_helper(headers, clean_rows, len(clean_rows))
+                print()
+            else:
+                msg = f"Storing the result of the query: {statement} as a collection"
+                logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
+    
+                if update:
+                    query_data.insert(0, "dsi_table_name", query_data.attrs["table_name"])
+                    msg2 = "Note: Includes 'dsi_table_name' column for dsi.update(); DO NOT modify. Drop if not updating data."
+                    logger.log(logging.INFO, msg2) if self.silence_messages else print(msg2)
+                return query_data
+
+        # find_cell and find_relation both return a list of ValueObjects
+        elif isinstance(query_data, list):
+            if query_data[0].type == "relation":
+                table_name = None
+                output_df = None
+                row_list = [f.row_num for f in query_data]
+                for val in query_data:
+                    if table_name is None:
+                        table_name = val.t_name
+                        output_df = pd.DataFrame([val.value], columns=val.c_name)
+                    else:
+                        output_df.loc[len(output_df)] = val.value
+        
+                if not collection:
+                    print(f'\nTable: {table_name}')
+                    if output_df is not None:
+                        self.t.table_print_helper(output_df.columns.tolist(), output_df.values.tolist(), output_df.shape[0])
+                    print()
+                else:
+                    if update and output_df is not None:
+                        output_df.insert(0, "dsi_row_index", row_list)
+                        output_df.insert(0, "dsi_table_name", table_name)
+                        first_msg = "Note: Output includes 2 'dsi_' columns required for dsi.update(). DO NOT modify if updating;"
+                        msg = first_msg + " keep any extra rows blank. Drop if not updating.\n"
+                        logger.log(logging.INFO, msg) if self.silence_messages else print(msg)
+                    return output_df
+
+            elif query_data[0].type in ["row", "cell"]:
+                if not collection:
+                    print()
+                    for val in query_data or []:
+                        print(f"Table: {val.t_name}")
+                        print(f"  - Columns: {val.c_name}")
+                        print(f"  - Row Number: {val.row_num}")
+                        print(f"  - Data: {val.value}\n")
+                else:
+                    output_dict = {}
+                    for val in query_data or []:
+                        if val.t_name not in output_dict:
+                            output_dict[val.t_name] = pd.DataFrame([val.value], columns=val.c_name)
+                        else:
+                            output_dict[val.t_name].loc[len(output_dict[val.t_name])] = val.value
+                    
+                    return list(output_dict.values())
+
+            # should realistically never run
+            else:
+                raise ValueError("Query returns incorrect DSI type")
+
+        else:
+            raise TypeError("DSI Backend returned a type that cannot be parsed", type(query_data))
 
 
 
@@ -622,8 +709,9 @@ class DSI:
             raise RuntimeError("ERROR: Cannot get a table of data until all associated data is loaded after a complex schema")
         if not self.t.valid_backend(self.main_backend_obj):
             raise RuntimeError("ERROR: Cannot get a table of data from an empty backend. Please ensure there is data in it.")
-        if self.read_only_flag and collection and update:
-            print("get_table() WARNING: The returned collection object will include an extra DSI metadata column")
+        if self.read_only_flag and update:
+            backend_name = self.main_backend_obj.__class__.__name__
+            raise RuntimeError(f"{backend_name} is a read-only backend. Data cannot be updated.")
         
         output = None
         try:
@@ -661,7 +749,7 @@ class DSI:
             return df
 
 
-
+    # DEPRECATED SOON
     def find(self, query, collection = False, update = False):
         """
         Finds all rows in the table where a column-level condition (e.g., "age > 4") is satisfied.
@@ -763,16 +851,19 @@ class DSI:
             return output_df
 
 
-
+    # DEPRECATED SOON
     def search(self, query, collection = False):
         """
         Finds all rows across all tables in the active backend where `query` can be found.
 
-        `query` : int, float, or str
-            The value to search for in all rows across all tables.
+        `query` : dict OR int, float, or str
+            If using default params search, `query` must be a dict. Specifies filtering to retrieve entry-level metadata/data
+            Else, `query` is the value to search for in all rows across all tables.
 
         `collection` : bool, optional, default False. 
-            If True, returns a list of pandas DataFrames representing a subset of tables where `query` is found.
+            If True and using default params search, returns a pandas DataFrame (or list) representing metadata/data for a specified collection.
+
+            If True and using old value search, returns a list of pandas DataFrames representing a subset of tables where `query` is found.
 
             If False (default), prints the matches to the console.
         """
@@ -791,22 +882,16 @@ class DSI:
         try:
             with redirect_stdout(fnull):
                 find_cell = self.t.find_cell(query, row=True)
-                find_table = self.t.find_table(query)
-                find_col = self.t.find_column(query)
         except Exception as e:
             if e.args:
                 e.args = (f'search() ERROR: {str(e.args[0])}',) + e.args[1:]
             raise
         
-        if find_cell is None and find_col is None and find_table is None:
+        if find_cell is None:
             print(f"WARNING: {val} was not found in this backend\n")
             return
         if not collection:
             print()
-            for val in find_table or []:
-                print(f"Found Table: '{val.t_name}' in database\n")
-            for val in find_col or []:
-                print(f"Found Column '{val.c_name[0]}' in Table: '{val.t_name}' in database\n")
             for val in find_cell or []:
                 print(f"Table: {val.t_name}")
                 print(f"  - Columns: {val.c_name}")
@@ -815,14 +900,6 @@ class DSI:
         else:
             # ADD CHECKER IF VALUE OBJECT IS A TABLE THEN JUST MAKE MINI DATAFRAME FOR TABLES AND SIMILARLY FOR COL MATCH
             output_dict = {}
-            for val in find_table or []:
-                if 'table_match' not in output_dict:
-                    output_dict['table_match'] = pd.DataFrame(columns=['table_name'])
-                output_dict['table_match'].loc[len(output_dict['table_match'])] = val.t_name
-            for val in find_col or []:
-                if 'col_match' not in output_dict:
-                    output_dict['col_match'] = pd.DataFrame(columns=['table_name', 'column_name'])
-                output_dict['col_match'].loc[len(output_dict['col_match'])] = [val.t_name, val.c_name[0]]
             for val in find_cell or []:
                 if val.t_name not in output_dict:
                     output_dict[val.t_name] = pd.DataFrame([val.value], columns=val.c_name)
@@ -983,7 +1060,6 @@ class DSI:
                 else:
                     correct_backend = False
         except Exception as e:
-            logger.error(f"process() ERROR: {e}", exc_info=True)
             if e.args:
                 e.args = (f'process() ERROR: {str(e.args[0])}',) + e.args[1:]
             raise
@@ -1006,7 +1082,6 @@ class DSI:
                 self.t.unload_module('backend',backend_name,'back-write')
                 self.t.load_module('backend',backend_name,'back-write', filename=filename)
         except Exception as e: # there really shouldn't be an error here
-            logger.error(f"process() ERROR: {e}", exc_info=True)
             if e.args:
                 e.args = (f'process() ERROR: {str(e.args[0])}',) + e.args[1:]
             raise
@@ -1319,3 +1394,127 @@ class DSI:
 
     def fetch(self, fname):
         pass
+    def version(self, command: str, args: str = None):
+        """
+        Internal DSI Versioning.
+
+        `command` : str
+          -  init                            # initialize a versioning repository in a root folder
+          -  add                             # add file(s) to the staging area for the next commit
+          -  remove                          # remove file(s) from the staging area without touching the actual files
+          -  delete                          # delete file(s) from the staging area for the next commit
+          -  commit                          # commit a new version with the staged file(s) and an optional message describing the version
+          -  branch                          # create a new branch with an optional starting point (commit hash)
+          -  merge                           # merge a branch into the current branch with an optional target commit hash
+          -  list-branch                     # list all branches in the versioning repository
+          -  switch                          # switch to a different branch in the versioning repository
+          -  log                             # list versions
+          -  diff                            # diff between two versions. If no version is provided, diff the current version with the previous version
+          -  restore                         # restore a version with commit hash
+          -  clone                           # clone a remote versioning repository
+          -  status                          # Show current branch, commit, and staged files
+        `args` : str        
+          -  init: A required argument with the name of the root folder for the versioning repository.
+          -  add: A required argument with the file(s) to add to the staging area for the next commit, specified as a space-separated string or list of file paths.
+          -  remove: A required argument with the file(s) to remove from the staging area without touching the actual files, specified as a space-separated string or list of file paths.
+          -  delete: A required argument with the file(s) to delete from the staging area for the next commit, specified as a space-separated string or list of file paths.
+          -  commit: An optional message describing the version being committed, specified as a string.
+          -  branch: An optional argument to specify the name of the new branch, specified as a string.
+          -  merge: A required argument with the target branch name and an optional argument with the target commit hash, specified as two space separated strings.
+          -  list-branch: No additional arguments are required for this command.
+          -  switch: A required argument to specify the branch to switch to, specified as a string.
+          -  log: Two optional arguments, one to specify the branch name and the other to indicate the number of recent versions to display. If no argument is provided, recent 10 versions are displayed for the latest branch.
+          -  diff: An optional argument to specify the versions to compare, specified as a space-separated string or list of commit hashes.
+          -  restore: A required argument to specify the version to restore, specified by its commit hash.
+          -  clone: A required argument to specify the path of the remote repository to clone and an optional argument (default is current working directory) to specify the path where the repository will be cloned.
+          -  list-branch: No additional arguments are required for this command.
+        """
+        try:
+            from dsi.utils.version_control.dsi_vcs import Version
+        except Exception:
+            raise RuntimeError("You are trying to use DSI Versioning. Please run requirements.extras.txt")
+            
+        if command == "init":
+            if args is None:
+                raise RuntimeError("version() ERROR: 'init' command requires a 'root_folder' argument specifying the name of the root folder for the versioning repository.")
+            self.vcs = Version(args)
+        elif command == "add" and self.vcs is not None:
+            if args is None:
+                raise RuntimeError("version() ERROR: 'add' command requires a 'files' argument specifying the file(s) to add to the staging area for the next commit.")
+            self.vcs.cmd_add(args.split())
+        elif command == "remove" and self.vcs is not None:
+            if args is None:
+                raise RuntimeError("version() ERROR: 'remove' command requires a 'files' argument specifying the file(s) to remove from the staging area for the next commit.")
+            self.vcs.cmd_remove(args.split())
+        elif command == "delete" and self.vcs is not None:
+            if args is None:
+                raise RuntimeError("version() ERROR: 'delete' command requires a 'files' argument specifying the file(s) to delete from the repository.")
+            self.vcs.cmd_delete(args.split())
+        elif command == "commit" and self.vcs is not None:
+            self.vcs.cmd_commit(args)
+        elif command == "branch" and self.vcs is not None:
+            if args is None:
+                raise RuntimeError("version() ERROR: 'branch' command requires a 'branch_name' argument.")
+            arg_list = args.split(maxsplit=1)
+            branch_name = arg_list[0]
+            start_point = arg_list[1] if len(arg_list) > 1 else None
+            self.vcs.cmd_branch(branch_name, start_point)
+        elif command == "merge" and self.vcs is not None:
+            if args is None:
+                raise RuntimeError("version() ERROR: 'merge' command requires a 'branch_name' argument.")
+            arg_list = args.split(maxsplit=1)
+            branch_name = arg_list[0]
+            target_commit = arg_list[1] if len(arg_list) > 1 else None
+            self.vcs.cmd_merge(branch_name, target_commit)
+        elif command == "list-branch" and self.vcs is not None:
+            self.vcs.cmd_list_branch()
+        elif command == "status" and self.vcs is not None:
+            self.vcs.cmd_status()
+        elif command == "switch" and self.vcs is not None:
+            if args is None:
+                raise RuntimeError("version() ERROR: 'switch' command requires a 'branch_name' argument.")
+            self.vcs.cmd_switch(args)
+        elif command == "diff" and self.vcs is not None:
+            c1 = None
+            c2 = None
+            if args is not None:
+                arg_list = args.split()
+                if len(arg_list) == 1:
+                    c1 = arg_list[0]
+                elif len(arg_list) == 2:
+                    c1, c2 = arg_list
+                elif len(arg_list) > 2:
+                    raise RuntimeError("version() ERROR: 'diff' command requires zero, one, or two commit hashes as arguments.")
+            self.vcs.cmd_diff(c1, c2)
+        elif command == "log" and self.vcs is not None:
+            c1 = None
+            c2 = None
+            if args is not None:
+                arg_list = args.split()
+                if len(arg_list) == 1:
+                    c1 = arg_list[0]
+                elif len(arg_list) == 2:
+                    c1, c2 = arg_list
+                elif len(arg_list) > 2:
+                    raise RuntimeError("version() ERROR: 'log' command requires branch name and log history limit.")
+            self.vcs.cmd_log(c1, 10 if c2 is None else int(c2))
+        elif command == "restore" and self.vcs is not None:
+            if args is None:
+                raise RuntimeError("version() ERROR: 'restore' command requires a 'commit_hash' argument specifying the version to restore.")
+            self.vcs.cmd_restore(args)
+        elif command == "clone" and self.vcs is not None:
+            c1 = None
+            c2 = None
+            if args is not None:
+                arg_list = args.split()
+                if len(arg_list) == 1:
+                    c1 = arg_list[0]
+                elif len(arg_list) == 2:
+                    c1, c2 = arg_list
+                elif len(arg_list) > 2:
+                    raise RuntimeError("version() ERROR: 'clone' command requires source path and destination path.")
+            else:
+                raise RuntimeError("version() ERROR: 'clone' command requires 'source_path' argument specifying the path of the remote repository to clone and 'destination_path' argument specifying the path where the repository will be cloned.")
+            self.vcs.cmd_clone(c1, c2)
+        else:
+            raise RuntimeError("version() ERROR: Invalid command or versioning repository not initialized. Please check the command and ensure 'init' has been called with a root folder argument.")
