@@ -655,6 +655,197 @@ def test_find_relation_operators_and_one_indexed_rows(
     assert all(match.type == "relation" for match in matches)
 
 
+@pytest.mark.parametrize(
+    "column, relation",
+    [
+        ("dataset_id", "= 1CBS"),
+        ("raw_metadata", "~~ 1CBS"),
+    ],
+)
+def test_find_relation_shared_columns_prefer_dataset_table(
+    backend,
+    column,
+    relation,
+):
+    backend.query_artifacts({
+        "keywords": "hemoglobin",
+        "limit": 2,
+    })
+
+    backend.query_artifacts({
+        "pdb_id": "1CBS",
+    })
+
+    matches = backend.find_relation(
+        column,
+        relation,
+    )
+
+    assert matches
+
+    assert all(
+        match.t_name == "pdb_datasets_hemoglobin"
+        for match in matches
+    )
+
+
+def test_find_relation_shared_column_with_only_resources(
+    backend,
+):
+    backend.query_artifacts({
+        "pdb_id": "1CBS",
+    })
+
+    matches = backend.find_relation(
+        "dataset_id",
+        "= 1CBS",
+    )
+
+    assert matches
+
+    assert all(
+        match.t_name == "pdb_resources_1cbs"
+        for match in matches
+    )
+
+
+def test_find_relation_unique_column_returns_one_table(
+    backend,
+):
+    backend.query_artifacts({
+        "keywords": "hemoglobin",
+        "limit": 2,
+    })
+
+    backend.query_artifacts({
+        "pdb_id": "1CBS",
+    })
+
+    matches = backend.find_relation(
+        "format",
+        "= cif",
+    )
+
+    assert matches
+
+    assert all(
+        match.t_name == "pdb_resources_1cbs"
+        for match in matches
+    )
+
+
+def test_find_relation_ambiguous_column_returns_empty(
+    backend,
+    capsys,
+):
+    backend.query_artifacts({
+        "pdb_id": "1CBS",
+    })
+
+    backend.query_artifacts({
+        "pdb_id": "4HHB",
+    })
+
+    matches = backend.find_relation(
+        "format",
+        "= cif",
+    )
+
+    captured = capsys.readouterr()
+
+    assert matches == []
+    assert "WARNING" in captured.out
+    assert "format" in captured.out
+    assert "multiple tables" in captured.out
+
+
+@pytest.mark.parametrize(
+    "column, relation",
+    [
+        ("dataset_id", "= 1CBS"),
+        ("raw_metadata", "~~ 1CBS"),
+    ],
+)
+def test_find_relation_multiple_dataset_tables_returns_empty(
+    backend,
+    capsys,
+    column,
+    relation,
+):
+    backend.query_artifacts({
+        "keywords": "hemoglobin",
+        "limit": 2,
+    })
+
+    backend.query_artifacts({
+        "keywords": "genomics",
+        "limit": 2,
+    })
+
+    matches = backend.find_relation(
+        column,
+        relation,
+    )
+
+    captured = capsys.readouterr()
+
+    assert matches == []
+    assert "WARNING" in captured.out
+    assert column in captured.out
+    assert "multiple tables" in captured.out
+
+
+def test_find_relation_multiple_resource_tables_returns_empty(
+    backend,
+    capsys,
+):
+    backend.query_artifacts({
+        "pdb_id": "1CBS",
+    })
+
+    backend.query_artifacts({
+        "pdb_id": "4HHB",
+    })
+
+    matches = backend.find_relation(
+        "dataset_id",
+        "= 1CBS",
+    )
+
+    captured = capsys.readouterr()
+
+    assert matches == []
+    assert "WARNING" in captured.out
+    assert "dataset_id" in captured.out
+    assert "multiple tables" in captured.out
+
+
+def test_find_relation_prefers_dataset_over_multiple_resources(
+    backend,
+):
+    backend.query_artifacts({
+        "keywords": "hemoglobin",
+        "limit": 2,
+    })
+
+    backend.query_artifacts({
+        "pdb_id": "1CBS",
+    })
+
+    backend.query_artifacts({
+        "pdb_id": "4HHB",
+    })
+
+    matches = backend.find_relation(
+        "dataset_id",
+        "= 1CBS",
+    )
+
+    assert len(matches) == 1
+    assert matches[0].t_name == "pdb_datasets_hemoglobin"
+    assert matches[0].row_num == 1
+
+
 def test_find_cell_second_row_is_one_indexed(backend):
     backend._cache["sample"] = OrderedDict(
         [
@@ -671,6 +862,182 @@ def test_find_cell_second_row_is_one_indexed(backend):
     assert matches[0].c_name == ["name", "score"]
     assert matches[0].value == ["beta", 2]
 
+def test_find_cell_matches_numeric_string(backend):
+    backend._cache["sample"] = OrderedDict({
+        "name": ["alpha", "beta"],
+        "score": [2, 7],
+    })
+
+    matches = backend.find_cell("2")
+
+    assert len(matches) == 1
+    assert matches[0].t_name == "sample"
+    assert matches[0].row_num == 1
+    assert matches[0].type == "row"
+    assert matches[0].value == ["alpha", 2]
+
+
+def test_find_cell_matches_numeric_substring(backend):
+    backend._cache["sample"] = OrderedDict({
+        "name": ["alpha", "beta"],
+        "score": [2500, 7000],
+    })
+
+    matches = backend.find_cell("25")
+
+    assert len(matches) == 1
+    assert matches[0].row_num == 1
+    assert matches[0].value == ["alpha", 2500]
+
+
+def test_find_cell_matches_boolean_string(backend):
+    backend._cache["sample"] = OrderedDict({
+        "name": ["alpha", "beta"],
+        "valid": [True, False],
+    })
+
+    matches = backend.find_cell("true")
+
+    assert len(matches) == 1
+    assert matches[0].row_num == 1
+    assert matches[0].value == ["alpha", True]
+
+
+def test_find_cell_does_not_duplicate_numeric_matches(backend):
+    backend._cache["sample"] = OrderedDict({
+        "name": ["record2", "record7"],
+        "score": [2, 7],
+    })
+
+    matches = backend.find_cell("2")
+
+    assert len(matches) == 1
+    assert matches[0].row_num == 1
+
+
+def test_find_cell_excludes_missing_values(backend):
+    backend._cache["sample"] = OrderedDict({
+        "name": [None, "Hemoglobin"],
+        "score": [float("nan"), 5],
+    })
+
+    assert backend.find_cell("none") == []
+    assert backend.find_cell("nan") == []
+
+
+def test_find_cell_rejects_non_string_input(backend):
+    backend._cache["sample"] = OrderedDict({
+        "score": [2, 7],
+    })
+
+    assert backend.find_cell(2) == []
+    assert backend.find_cell(None) == []
+
+
+def test_process_artifacts_returns_independent_copy(backend):
+    result = backend.query_artifacts({
+        "pdb_id": "1CBS",
+    })
+
+    table_name = result.attrs["table_name"]
+
+    original_name = (
+        backend._cache[table_name]["name"][0]
+    )
+
+    copied_tables = backend.process_artifacts()
+
+    copied_tables[table_name]["name"][0] = (
+        "Modified name"
+    )
+
+    assert (
+        backend._cache[table_name]["name"][0]
+        == original_name
+    )
+
+
+def test_process_artifacts_copies_nested_values(backend):
+    backend._cache["sample"] = OrderedDict({
+        "raw_metadata": [
+            {"keywords": ["protein"]}
+        ],
+    })
+
+    copied_tables = backend.process_artifacts()
+
+    copied_tables["sample"]["raw_metadata"][0][
+        "keywords"
+    ].append("modified")
+
+    assert (
+        backend._cache["sample"]["raw_metadata"][0]
+        == {"keywords": ["protein"]}
+    )
+
+
+def test_get_table_dict_returns_copy(backend):
+    result = backend.query_artifacts({
+        "pdb_id": "1CBS",
+    })
+
+    table_name = result.attrs["table_name"]
+
+    original_name = (
+        backend._cache[table_name]["name"][0]
+    )
+
+    copied_table = backend.get_table(
+        table_name,
+        dict_return=True,
+    )
+
+    copied_table["name"][0] = "Modified name"
+
+    assert (
+        backend._cache[table_name]["name"][0]
+        == original_name
+    )
+
+
+def test_get_table_dataframe_returns_copy(backend):
+    result = backend.query_artifacts({
+        "pdb_id": "1CBS",
+    })
+
+    table_name = result.attrs["table_name"]
+
+    original_name = (
+        backend._cache[table_name]["name"][0]
+    )
+
+    dataframe = backend.get_table(table_name)
+
+    dataframe.loc[0, "name"] = "Modified name"
+
+    assert (
+        backend._cache[table_name]["name"][0]
+        == original_name
+    )
+
+
+def test_get_table_copies_nested_values(backend):
+    backend._cache["sample"] = OrderedDict({
+        "raw_metadata": [
+            {"keywords": ["protein"]}
+        ],
+    })
+
+    dataframe = backend.get_table("sample")
+
+    dataframe.at[0, "raw_metadata"][
+        "keywords"
+    ].append("modified")
+
+    assert (
+        backend._cache["sample"]["raw_metadata"][0]
+        == {"keywords": ["protein"]}
+    )
 
 def test_display_list_and_summary_use_cached_tables(backend):
     datasets = backend.query_artifacts({"keywords": "hemoglobin", "limit": 2})
@@ -694,13 +1061,17 @@ def test_display_list_and_summary_use_cached_tables(backend):
     assert isinstance(summary, pd.DataFrame)
     assert "dataset_id" in set(summary["column"])
 
-def test_process_artifacts_without_arguments_returns_cache(backend):
+def test_process_artifacts_without_arguments_returns_copy(backend):
     result = backend.query_artifacts({"pdb_id": "1CBS"})
 
     cached_tables = backend.process_artifacts()
 
-    assert cached_tables is backend._cache
-    assert list(cached_tables) == [result.attrs["table_name"]]
+    assert cached_tables == backend._cache
+    assert cached_tables is not backend._cache
+
+    assert list(cached_tables) == [
+        result.attrs["table_name"]
+    ]
 
 def test_query_artifacts_warns_and_returns_empty_list_for_no_match(
     backend,

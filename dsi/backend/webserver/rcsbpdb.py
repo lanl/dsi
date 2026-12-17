@@ -16,6 +16,7 @@ import json
 import re
 import warnings
 from collections import OrderedDict
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from textwrap import dedent
 from typing import Any, ClassVar
@@ -996,16 +997,24 @@ class RCSBPDB(Webserver):
     # ------------------------------------------------------------------
     
     def get_table(self, table_name: str, dict_return=False):
-        """Return a cached table as a DataFrame or ordered dictionary."""
+        """Return an independent copy of a cached table.
+
+        Returns a pandas DataFrame by default or an OrderedDict
+        when dict_return=True.
+        """
         resolved = self._resolve_table_name(table_name)
+
         if resolved not in self._cache:
             raise ValueError(
                 f"Table '{table_name}' not found in the cache. "
                 f"Available tables: {list(self._cache.keys())}"
             )
-        table = self._cache[resolved]
+
+        table = deepcopy(self._cache[resolved])
+
         if dict_return:
             return table
+
         return pd.DataFrame(table)
 
 
@@ -1122,10 +1131,18 @@ class RCSBPDB(Webserver):
             A later query that produces the same table name replaces the existing
             cached table.
 
+            get_table() and process_artifacts() return independent copies of
+            cached data.
+
+            Modifying these returned objects does not modify the backend's
+            internal cache.
+
 
             String input: search the in-memory cache
 
                 matches = backend.query_artifacts("hemoglobin")
+
+                matches = backend.query_artifacts("2")
 
                 matches = backend.query_artifacts("dataset_id = 1CBS")
 
@@ -1240,16 +1257,40 @@ class RCSBPDB(Webserver):
 
                 backend.query_artifacts("hemoglobin")
 
+                backend.query_artifacts("2")
+
                 backend.query_artifacts("dataset_id = 1CBS")
 
                 backend.query_artifacts("format ~~ pdb")
 
-            A plain string searches cached cell values and returns complete
-            matching rows. Each matching row is returned once.
+            Plain string queries perform case-insensitive substring matching
+            against string representations of all non-missing cached cell values,
+            including numeric and Boolean values.
 
-            A relational string filters a named column and returns matching rows.
+            Each matching row is returned once per table.
 
-            Both query types return lists of DSI ValueObjects.
+            String conversion is used only for comparison. Returned rows contain
+            values from the original DataFrame rather than the string-converted
+            DataFrame.
+
+            Relational queries return matching rows from only one cached table.
+
+            If dataset_id or raw_metadata is present in multiple cached tables,
+            a unique dataset table whose name begins with "pdb_datasets_" is
+            preferred.
+
+            If the specified column exists in only one cached table, that table
+            is searched.
+
+            If multiple dataset tables remain applicable, or multiple resource
+            tables are applicable without a preferred dataset table, a warning
+            is printed and an empty list is returned.
+
+            For other columns present in multiple cached tables, a warning is
+            printed and an empty list is returned.
+
+            Both query types return lists of DSI ValueObjects containing complete
+            matching rows.
 
             The relational operators are:
 
@@ -1261,6 +1302,8 @@ class RCSBPDB(Webserver):
 
             Row numbers returned by find_cell() and find_relation() are one-indexed.
 
+            Queries with no matches return an empty list.
+
 
             Other operations
             ----------------
@@ -1268,7 +1311,14 @@ class RCSBPDB(Webserver):
                     List cached tables.
 
                 backend.get_table(table_name)
-                    Return one cached table as a DataFrame.
+                    Return a copy of one cached table as a DataFrame
+                    or an OrderedDict with dict_return=True.
+
+                backend.process_artifacts()
+                    Return an independent copy of all cached tables.
+
+                backend.num_tables()
+                    Print and return the number of cached tables.
 
                 backend.display(table_name)
                     Preview a cached table.
@@ -1470,8 +1520,8 @@ class RCSBPDB(Webserver):
 
 
     def process_artifacts(self):
-        """Return cached tables for DSI writers and processing."""
-        return self._cache
+        """Return an independent copy of all cached tables."""
+        return deepcopy(self._cache)
 
 
     # DEPRECATING SOON
@@ -1528,76 +1578,65 @@ class RCSBPDB(Webserver):
 
 
     def find_cell(self, query_object, **kwargs):
-        """Search cached cell values and return complete matching rows.
+        """Search all cached columns using string comparisons.
 
-        Returns a list of DSI ValueObjects with one-indexed row numbers.
-        Each matching row is returned once.
+        Returns complete matching rows as DSI ValueObjects with
+        one-indexed row numbers. Each matching row is returned once.
+
+        Comparisons are case-insensitive and include string
+        representations of non-string cell values.
         """
+        if not isinstance(query_object, str):
+            return []
+
+        if not query_object.strip():
+            return []
+
         matches = []
-
-        is_string_query = isinstance(query_object, str)
-        query_lower = query_object.lower() if is_string_query else None
-
-        if pd.api.types.is_scalar(query_object):
-            query_is_missing = bool(pd.isna(query_object))
-        else:
-            query_is_missing = False
+        query_lower = query_object.lower()
 
         for table_name, table_data in self._cache.items():
-            if not table_data:
-                continue
-
             dataframe = pd.DataFrame(table_data)
 
             if dataframe.empty:
                 continue
 
-            columns = list(dataframe.columns)
+            string_dataframe = dataframe.astype(str)
 
-            for row_index, row_data in dataframe.iterrows():
-                for column in columns:
-                    cell = row_data[column]
-                    match = False
+            matching_rows = (
+                string_dataframe.apply(
+                    lambda column: column.str.lower().str.contains(
+                        query_lower,
+                        regex=False,
+                        na=False,
+                    )
+                )
+                & dataframe.notna()
+            ).any(axis=1)
 
-                    if pd.api.types.is_scalar(cell):
-                        cell_is_missing = bool(pd.isna(cell))
-                    else:
-                        cell_is_missing = False
+            for row_index, row_data in dataframe.loc[
+                matching_rows
+            ].iterrows():
+                value_object = self.ValueObject()
+                value_object.t_name = table_name
+                value_object.c_name = list(dataframe.columns)
+                value_object.row_num = int(row_index) + 1
+                value_object.value = row_data.tolist()
+                value_object.type = "row"
 
-                    if cell_is_missing or query_is_missing:
-                        match = cell_is_missing and query_is_missing
-
-                    elif is_string_query and isinstance(cell, str):
-                        match = query_lower in cell.lower()
-
-                    elif is_string_query and isinstance(
-                        cell, (dict, list, tuple)
-                    ):
-                        match = query_lower in str(cell).lower()
-
-                    elif pd.api.types.is_scalar(cell) and pd.api.types.is_scalar(
-                        query_object
-                    ):
-                        match = bool(cell == query_object)
-
-                    if not match:
-                        continue
-
-                    value_object = self.ValueObject()
-                    value_object.t_name = table_name
-                    value_object.c_name = columns
-                    value_object.row_num = int(row_index) + 1
-                    value_object.value = row_data.tolist()
-                    value_object.type = "row"
-
-                    matches.append(value_object)
-                    break
+                matches.append(value_object)
 
         return matches
 
 
     def find_relation(self, column_name, relation, **kwargs):
-        """Filter cached tables and return matching rows as DSI ValueObjects.
+        """Filter one cached table and return matching DSI ValueObjects.
+
+        If dataset_id or raw_metadata occurs in multiple cached
+        tables, a unique dataset table is preferred.
+
+        Other ambiguous columns produce a warning and return
+        an empty list.
 
         Supported operators:
 
@@ -1618,93 +1657,133 @@ class RCSBPDB(Webserver):
 
         Row numbers in returned ValueObjects are one-indexed.
         """
-        if not isinstance(column_name, str) or not isinstance(relation, str):
+        if not isinstance(column_name, str) or not isinstance(
+            relation, str
+        ):
             raise TypeError(
-                "find_relation() expects a string column name and relation."
+                "find_relation() expects a string column name "
+                "and relation."
             )
 
-        # Normalize the user's relation:
-        #   = and ==   -> ==
-        #   ~ and ~~   -> contains
-        #   (min, max) -> range
+        column_name = column_name.strip()
+
+        if not column_name:
+            raise ValueError("Column name cannot be empty.")
+
         operator, value = self._parse_relation(relation)
+
+        matching_tables = [
+            table_name
+            for table_name, table_data in self._cache.items()
+            if column_name in table_data
+        ]
+
+        if not matching_tables:
+            return []
+
+        if (
+            len(matching_tables) > 1
+            and column_name in {"dataset_id", "raw_metadata"}
+        ):
+            dataset_tables = [
+                table_name
+                for table_name in matching_tables
+                if table_name.startswith("pdb_datasets_")
+                and not table_name.endswith("_errors")
+            ]
+
+            if len(dataset_tables) == 1:
+                matching_tables = dataset_tables
+
+        if len(matching_tables) > 1:
+            print(
+                f"WARNING: Column '{column_name}' exists in "
+                f"multiple tables: {', '.join(matching_tables)}. "
+                "Relational queries require a single matching table."
+            )
+            return []
+
+        table_name = matching_tables[0]
+
+        dataframe = self.get_table(
+            table_name,
+            dict_return=False,
+        )
+
+        if dataframe.empty:
+            return []
+
+        if operator in {">", "<", ">=", "<=", "range"}:
+            filter_data = dataframe.copy()
+
+            filter_data[column_name] = pd.to_numeric(
+                filter_data[column_name],
+                errors="coerce",
+            )
+
+            filter_data = filter_data.dropna(
+                subset=[column_name]
+            )
+
+        elif operator in {"==", "!=", "contains"}:
+            filter_data = dataframe
+
+        else:
+            raise ValueError(
+                f"Unsupported relation operator: {operator}"
+            )
+
+        column = filter_data[column_name]
+
+        if operator == ">":
+            filtered = filter_data[column > value]
+
+        elif operator == "<":
+            filtered = filter_data[column < value]
+
+        elif operator == ">=":
+            filtered = filter_data[column >= value]
+
+        elif operator == "<=":
+            filtered = filter_data[column <= value]
+
+        elif operator == "==":
+            filtered = filter_data[column == value]
+
+        elif operator == "!=":
+            filtered = filter_data[column != value]
+
+        elif operator == "contains":
+            filtered = filter_data[
+                column.astype(str).str.contains(
+                    str(value),
+                    case=False,
+                    na=False,
+                    regex=False,
+                )
+            ]
+
+        elif operator == "range":
+            minimum, maximum = value
+
+            filtered = filter_data[
+                (column >= minimum)
+                & (column <= maximum)
+            ]
 
         matches = []
 
-        for table_name in self.list(collection=True):
-            dataframe = self.get_table(table_name, dict_return=False)
+        for index in filtered.index:
+            row = dataframe.loc[index]
 
-            if dataframe.empty or column_name not in dataframe.columns:
-                continue
+            value_object = self.ValueObject()
+            value_object.t_name = table_name
+            value_object.c_name = list(dataframe.columns)
+            value_object.row_num = int(index) + 1
+            value_object.value = row.tolist()
+            value_object.type = "relation"
 
-            if operator in {">", "<", ">=", "<=", "range"}:
-                # Numeric comparisons and ranges need numeric values.
-                filter_data = dataframe.copy()
-                filter_data[column_name] = pd.to_numeric(
-                    filter_data[column_name],
-                    errors="coerce",
-                )
-                filter_data = filter_data.dropna(subset=[column_name])
-
-            elif operator in {"==", "!=", "contains"}:
-                # Equality, inequality, and contains preserve original values.
-                filter_data = dataframe
-
-            else:
-                raise ValueError(f"Unsupported relation operator: {operator}")
-
-            column = filter_data[column_name]
-
-            if operator == ">":
-                filtered = filter_data[column > value]
-
-            elif operator == "<":
-                filtered = filter_data[column < value]
-
-            elif operator == ">=":
-                filtered = filter_data[column >= value]
-
-            elif operator == "<=":
-                filtered = filter_data[column <= value]
-
-            elif operator == "==":
-                # Handles both = and ==.
-                filtered = filter_data[column == value]
-
-            elif operator == "!=":
-                filtered = filter_data[column != value]
-
-            elif operator == "contains":
-                # Handles both ~ and ~~ as case-insensitive literal contains.
-                filtered = filter_data[
-                    column.astype(str).str.contains(
-                        str(value),
-                        case=False,
-                        na=False,
-                        regex=False,
-                    )
-                ]
-
-            elif operator == "range":
-                # Both range endpoints are included.
-                minimum, maximum = value
-                filtered = filter_data[
-                    (column >= minimum) & (column <= maximum)
-                ]
-
-            # Return values from the original DataFrame, so numeric conversion
-            # for filtering does not change the values in the result.
-            for index in filtered.index:
-                row = dataframe.loc[index]
-
-                value_object = self.ValueObject()
-                value_object.t_name = table_name
-                value_object.c_name = list(dataframe.columns)
-                value_object.row_num = int(index) + 1
-                value_object.value = row.tolist()
-                value_object.type = "relation"
-
-                matches.append(value_object)
+            matches.append(value_object)
 
         return matches
 
