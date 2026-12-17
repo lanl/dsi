@@ -698,6 +698,7 @@ class Sqlite(Filesystem):
             return value_obj_list
 
         print(f"WARNING: {query_object} is not a value in this database")
+        return []
 
 
 
@@ -797,7 +798,7 @@ class Sqlite(Filesystem):
         """
         tableList = self.cur.execute("SELECT name FROM sqlite_master WHERE type ='table';").fetchall()
         if not tableList:
-            return None
+            return []
         tableList = [table[0] for table in tableList if table[0] != "sqlite_sequence"]
 
         info_list = []
