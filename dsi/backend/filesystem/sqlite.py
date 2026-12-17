@@ -734,8 +734,9 @@ class Sqlite(Filesystem):
             colData = self.cur.execute(f"PRAGMA table_info({self.sqlite_compatible_name(table)})").fetchall()
             columns = [row[1] for row in colData]
             if pragma_col_name in columns:
+                if not all_tables:
+                    col_list = columns
                 all_tables.append(table)
-                col_list = columns
 
         if len(all_tables) == 0:
             if (user_column[0] == "'" and user_column[-1] == "'") or (user_column[0] == '"' and user_column[-1] == '"'):
@@ -770,6 +771,7 @@ class Sqlite(Filesystem):
             print(f"These are possible SQL queries based on the '{old_col_name}':")
             for tb in all_tables:
                 print(f" - SELECT * FROM {self.sqlite_compatible_name(tb)} WHERE {column_name} {relation}")
+            return []
 
         return_list = []
         for row in output_data:
