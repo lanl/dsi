@@ -153,7 +153,6 @@ class DSI_cli:
                         "Queries all registered webserver backends (keyword/author/title/doi/id/limit) and pulls all registered HPC catalog sources, merging non-empty results."),
             'federate' : ("<config file> [-w workspace_folder]",
                           "Collects databases from sources in a YAML file, or source in a CSV file, saving it to an optional workspace folder."),
-            'find' : ("<condition>", "Finds all rows of a table that match a column-level condition."),
             'get_data' : ("<database_name> [-w workspace_folder]", 
                           "Collects referenced data in a DSI database, saving it to an optional workspace folder"),
             'help': ("", "Shows this help message. For help with a command, enter <command name> -h"),
@@ -164,7 +163,6 @@ class DSI_cli:
             'query' : ("<SQL query> [-n num_rows] [-e filename]",
                        "Executes a SQL query (in quotes). Optionally limit printed rows or export to CSV/Parquet"),
             'read' : ("<data source> [-t table_name]", "Reads a file or URL into the DSI database. Optionally set table name."),
-            'search' : ("<value>", "Searches for a string or number across DSI."),
             'summary' : ("[-t table_name]", "Summary of the database or a specific table."),
             'viewers' : ("", "Prints the available viewers for the user."),
             'view' : ("<available viewer>", "Creates an instance of the DSI viewer in another application."),
@@ -451,69 +449,6 @@ class DSI_cli:
         except Exception as e:
             print(f"federate ERROR: {str(e)}")
             return
-        
-
-    def find(self, args):
-        '''
-        Global find to see where the condition is met
-        '''
-        if not args:
-            print("find ERROR: need to specify an object to find")
-            return
-        if len(args) > 1:
-            print("find ERROR: need to wrap a multi-word search in quotes. Ex: find 'this is'")
-            return
-        query = args[0]
-
-        if not isinstance(query, str):
-            print("find ERROR: <condition> must be a string.")
-            return
-        operators = ['==', '!=', '>=', '<=', '=', '<', '>', '(', "~", "~~"]
-        if not any(op in query for op in operators):
-            print("find ERROR: <condition> must contain an operator. If just searching for a value, use the 'search' command.")
-            return
-
-        print(f"Finding all rows where '{query}'")
-        output = None
-        try:
-            f = io.StringIO()
-            with redirect_stdout(f):
-                find_data = self.t.query(query)
-            output = f.getvalue()
-        except Exception as e:
-            e = str(e).replace("query_object", "condition")
-            print(f"find ERROR: {e}")
-            return
-
-        if output and "WARNING" in output:
-            warn_msg = output[output.find("WARNING"):]
-            if "artifact_handler" in warn_msg:
-                lines = warn_msg.splitlines()
-                start = lines[1].find('`')
-                between = lines[1][start + 1 : lines[1].find('`', start + 1)]
-                lines[1] = lines[1].replace(between, "query")
-                lines[2] = lines[2].replace(lines[2][lines[2].find('artifact'):-1], "`query`")
-                warn_msg = '\n'.join(lines)
-            elif "Could not find" in warn_msg:
-                ending_ind = warn_msg.find("in this database")
-                warn_msg = warn_msg[:40] + query + warn_msg[ending_ind-2:]
-            print("\n"+warn_msg.replace("database", "backend"))
-            return
-
-        table_name = None
-        output_df = None
-        row_list = [f.row_num for f in find_data]
-        for val in find_data:
-            if table_name is None:
-                table_name = val.t_name
-                output_df = pd.DataFrame([val.value], columns=val.c_name)
-            else:
-                output_df.loc[len(output_df)] = val.value
-
-        print(f'\nTable: {table_name}')
-        output_df.insert(0, "row_index", row_list)
-        self.t.table_print_helper(output_df.columns.tolist(), output_df.values.tolist(), output_df.shape[0])
-        print()
 
 
     def get_data_parser(self):
@@ -845,41 +780,6 @@ class DSI_cli:
             return
 
 
-    def search(self, args):
-        '''
-        Global search to see where that value exists
-        '''
-        if not args:
-            print("search ERROR: need to specify an object to search for")
-            return
-        if len(args) > 1:
-            print("search ERROR: need to wrap a multi-word search in quotes. Ex: find 'this is'")
-            return
-        query = args[0]
-
-        val = f"'{query}'" if isinstance(query, str) else query
-        print(f"Searching for all instances of {val} in the active backend")
-
-        fnull = open(os.devnull, 'w')
-        try:
-            with redirect_stdout(fnull):
-                find_data = self.t.query(query)
-        except Exception as e:
-            print(f"search ERROR: {e}")
-            return
-
-        if find_data is None:
-            print(f"WARNING: {val} was not found in this backend\n")
-            return
-        print()
-        for val in find_data:
-            print(f"Table: {val.t_name}")
-            print(f"  - Columns: {val.c_name}")
-            print(f"  - Row Number: {val.row_num}")
-            print(f"  - Data: {val.value}")
-        print()
-
-
     def get_summary_parser(self):
         parser = argparse.ArgumentParser(prog='summary')
         parser.add_argument('-t', '--table', type=str, required=False, help='Show only this table')
@@ -1079,7 +979,6 @@ COMMANDS = {
     'scout_delete' : (cli.get_scout_delete_parser, cli.scout_delete),
     'scout_fetch' : (None, cli.scout_fetch),
     'federate' : (cli.get_federate_parser, cli.federate),
-    'find' : (None, cli.find),
     'get_data' : (cli.get_data_parser, cli.get_data),
     'help': (None, cli.help_fn),
     'list' : (None, cli.list_tables),
@@ -1087,7 +986,6 @@ COMMANDS = {
     'pull_data' : (cli.pull_data_parser, cli.pull_data), # to delete
     'query' : (cli.get_query_parser, cli.query),
     'read' : (cli.get_read_parser, cli.read),
-    'search' : (None, cli.search),
     'summary' : (cli.get_summary_parser, cli.summary),
     'viewers' : (None, cli.viewers),
     'view' : (None, cli.view),
