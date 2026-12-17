@@ -1,92 +1,49 @@
-# Project ignores
-#test/
+# ---- DSI-specific ----
+# Data/output files are ignored; add example data explicitly with `git add -f`
 *.db
-#*.csv
+*.csv
+*.cdb
+*.png
+*.log
+.temp.*
+_tmp*
+parquet.data
+dsi_parquet_backend_output.ipynb
+dsi_data/
+__dsi_vcs/
+dsi_vcs_chunks/
+docs/images/cli_output.txt
 
 # Denodo: a filled-in config must never reach the open repository.
 # Only denodo_config.example.json, with placeholder values, is tracked.
 denodo_config.json
 
-
-# Byte-compiled / optimized / DLL files
+# ---- Python ----
 __pycache__/
 *.py[cod]
 *$py.class
-
-# C extensions
 *.so
-
-# Distribution / packaging
-.Python
-build/
-dist/
+*.egg-info/
+/build/
+/dist/
 *.dist/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-share/python-wheels/
 MANIFEST
 
-# Local environment
-pcenv/
-dsienv/
-dsidoc/
-
-# PyInstaller
-#  Usually these files are written by a python script from a template
-#  before PyInstaller builds the exe, so as to inject date/other infos into it.
-*.manifest
-*.spec
-
-# Installer logs
-pip-log.txt
-pip-delete-this-directory.txt
-
-# Unit test / coverage reports
-htmlcov/
-.tox/
-.nox/
+# ---- Tests / tools ----
+.pytest_cache/
+.ruff_cache/
 .coverage
 .coverage.*
 .cache
-nosetests.xml
 coverage.xml
-*.cover
-*.py,cover
-.hypothesis/
-.pytest_cache/
-cover/
-
-# Testing artifacts
-*query.csv
-*.png
-dsi_parquet_backend_output.ipynb
+htmlcov/
 *.ipynb_checkpoints
-parquet.data
-debug.log
 
-# Intermediate data types
-# Unless manually specified in a git add
-*.csv
-*.cdb
-.temp.*
-*.log
-__dsi_vcs/
-dsi_vcs_chunks/
-
-
-# Force coverage svg include
-!coverage.svg
-# Misc
-.vscode
+# ---- Environments / editors / OS ----
 .venv
-docs/_build
-dsi.egg-info/
-*.egg-info/
+pcenv/
+dsienv/
+dsidoc/
+.vscode
 .DS_Store
-_tmp*
-dsi_data/
-docs/images/cli_output.txt
+docs/_build
