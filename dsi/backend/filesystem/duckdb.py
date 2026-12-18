@@ -723,8 +723,10 @@ class DuckDB(Filesystem):
             colList = self.cur.execute(f"PRAGMA table_info({sql_table});").fetchall()
             plain_cols = [col[1] for col in colList]
             sql_cols = [self.duckdb_compatible_name(c) for c in plain_cols]
-            table_row_query = f"""SELECT '{table}', ROW_NUMBER() OVER () AS row_number, '{', '.join(plain_cols)}', *
-                                    FROM {sql_table} WHERE """
+            table_row_query = (f"SELECT '{table}', row_number, '{', '.join(plain_cols)}', * EXCLUDE (row_number) "
+                    f"FROM (SELECT ROW_NUMBER() OVER () AS row_number, * FROM {sql_table}) WHERE ")
+            # table_row_query = f"""SELECT '{table}', ROW_NUMBER() OVER () AS row_number, '{', '.join(plain_cols)}', *
+            #                         FROM {sql_table} WHERE """
             table_row_query += " OR ".join(f"CAST({c} AS TEXT) ILIKE ?" for c in sql_cols) + ";"
 
             params = (f"%{query_object}%",) * len(sql_cols)
@@ -744,6 +746,7 @@ class DuckDB(Filesystem):
             return value_obj_list
 
         print(f"WARNING: {query_object} is not a value in this database")
+        return []
 
 
 
@@ -847,7 +850,7 @@ class DuckDB(Filesystem):
                                      WHERE table_schema = 'main' AND table_type = 'BASE TABLE'
                                      """).fetchall()
         if not tableList:
-            return None
+            return []
         tableList = [table[0] for table in tableList]
 
         info_list = []
@@ -979,7 +982,7 @@ class DuckDB(Filesystem):
                         MIN("{col_name}"),
                         MAX("{col_name}"),
                         AVG("{col_name}"),
-                        STDDEV_SAMP("{col_name}")
+                        STDDEV_POP("{col_name}")
                     FROM {table_name}
                     WHERE isfinite("{col_name}")
                 """).fetchone()
