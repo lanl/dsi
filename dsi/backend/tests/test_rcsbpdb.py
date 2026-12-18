@@ -17,9 +17,6 @@ TEST_DOIS = [
 TEST_PDB_IDS = ["1CBS", "4HHB"]
 
 
-TEST_DOIS = ["10.2210/pdb1cbs/pdb", "10.2210/pdb4hhb/pdb"]
-
-
 def sample_entry_metadata(pdb_id="1CBS", title=None):
     """Small RCSB Data API-like entry payload."""
     title = title or f"Sample structure {pdb_id}"
@@ -121,7 +118,10 @@ def test_initialization_creates_empty_ordered_cache(backend):
     assert not hasattr(backend, "_loaded")
     assert isinstance(backend._cache, OrderedDict)
     assert backend._cache == OrderedDict()
+
+    assert backend.list() == []
     assert backend.list(collection=True) == []
+
     assert backend.process_artifacts() == OrderedDict()
 
 
@@ -404,12 +404,43 @@ def test_query_artifacts_rejects_invalid_dictionary_input(backend, query):
     assert backend._cache == OrderedDict()
 
 
-def test_query_artifacts_rejects_empty_or_non_query_input(backend):
-    with pytest.raises(ValueError, match="dictionary of parameters"):
+def test_query_artifacts_rejects_empty_or_non_query_input(
+    backend,
+    monkeypatch,
+):
+    discovery = Mock(
+        side_effect=AssertionError(
+            "Empty dictionary triggered an API query"
+        )
+    )
+
+    monkeypatch.setattr(
+        backend,
+        "_query_discovery",
+        discovery,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="dictionary of parameters",
+    ):
         backend.query_artifacts("")
 
-    with pytest.raises(ValueError, match="dictionary of parameters"):
+    with pytest.raises(
+        ValueError,
+        match="dictionary of parameters",
+    ):
         backend.query_artifacts(["1CBS"])
+
+    with pytest.raises(
+        ValueError,
+        match="dictionary cannot be empty",
+    ):
+        backend.query_artifacts({})
+
+    discovery.assert_not_called()
+
+    assert backend._cache == OrderedDict()
 
 
 # ---------------------------------------------------------------------------
@@ -520,7 +551,10 @@ def test_find_cell_returns_row_valueobject(backend):
     assert match.row_num == 1
     assert match.type == "row"
 
-def test_find_cell_returns_empty_list_for_no_match(backend):
+def test_find_cell_returns_empty_list_for_no_match(
+    backend,
+    capsys,
+):
     backend._cache["sample"] = OrderedDict(
         [
             ("dataset_id", ["1CBS", "4HHB"]),
@@ -528,6 +562,10 @@ def test_find_cell_returns_empty_list_for_no_match(backend):
     )
 
     assert backend.find_cell("NOT_PRESENT") == []
+
+    assert capsys.readouterr().out.strip() == (
+        "WARNING: NOT_PRESENT is not a value in this cache"
+    )
 
 @pytest.mark.parametrize(
     ("query", "expected_ids"),
@@ -613,9 +651,26 @@ def test_find_relation_only_filters_cache_and_returns_valueobjects(backend, monk
     assert matches[0].value[matches[0].c_name.index("dataset_id")] == "1CBS"
 
 
-def test_find_relation_returns_empty_list_when_no_cached_rows_match(backend):
-    backend.query_artifacts({"keywords": "hemoglobin", "limit": 2})
-    assert backend.find_relation("dataset_id", "= DOES_NOT_EXIST") == []
+def test_find_relation_returns_empty_list_when_no_cached_rows_match(
+    backend,
+    capsys,
+):
+    backend.query_artifacts({
+        "keywords": "hemoglobin",
+        "limit": 2,
+    })
+
+    capsys.readouterr()
+
+    assert backend.find_relation(
+        "dataset_id",
+        "= DOES_NOT_EXIST",
+    ) == []
+
+    assert capsys.readouterr().out.strip() == (
+        "WARNING: Could not find any rows where "
+        "dataset_id = DOES_NOT_EXIST in this cache."
+    )
 
 
 def test_find_relation_requires_column_and_relation(backend):
@@ -1013,6 +1068,8 @@ def test_get_table_dataframe_returns_copy(backend):
 
     dataframe = backend.get_table(table_name)
 
+    assert dataframe.attrs["table_name"] == table_name
+
     dataframe.loc[0, "name"] = "Modified name"
 
     assert (
@@ -1077,20 +1134,45 @@ def test_query_artifacts_warns_and_returns_empty_list_for_no_match(
     backend,
     capsys,
 ):
-    backend.query_artifacts({"keywords": "hemoglobin", "limit": 2})
+    backend.query_artifacts({
+        "keywords": "hemoglobin",
+        "limit": 2,
+    })
 
-    result = backend.query_artifacts("THIS_VALUE_SHOULD_NOT_EXIST")
+    capsys.readouterr()
+
+    result = backend.query_artifacts(
+        "THIS_VALUE_SHOULD_NOT_EXIST"
+    )
 
     assert result == []
-    assert "WARNING" in capsys.readouterr().out
 
-def test_query_artifacts_warns_for_relational_no_match(backend, capsys):
-    backend.query_artifacts({"keywords": "hemoglobin", "limit": 2})
+    assert capsys.readouterr().out.strip() == (
+        "WARNING: THIS_VALUE_SHOULD_NOT_EXIST "
+        "is not a value in this cache"
+    )
 
-    result = backend.query_artifacts("dataset_id = DOES_NOT_EXIST")
+def test_query_artifacts_warns_for_relational_no_match(
+    backend,
+    capsys,
+):
+    backend.query_artifacts({
+        "keywords": "hemoglobin",
+        "limit": 2,
+    })
+
+    capsys.readouterr()
+
+    result = backend.query_artifacts(
+        "dataset_id = DOES_NOT_EXIST"
+    )
 
     assert result == []
-    assert "WARNING" in capsys.readouterr().out
+
+    assert capsys.readouterr().out.strip() == (
+        "WARNING: Could not find any rows where "
+        "dataset_id = DOES_NOT_EXIST in this cache."
+    )
 
 def test_validate_urls_uses_selected_resource_table(backend, monkeypatch):
     resources = backend.query_artifacts({"pdb_id": "1CBS"})
@@ -1362,3 +1444,136 @@ def test_read_only_and_unsupported_operations(backend):
         backend.ingest_artifacts({})
 
     assert not hasattr(backend, "notebook")
+
+
+# ---------------------------------------------------------------------------
+# Standardized backend behavior
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "values,relation,expected_rows",
+    [
+        (
+            ["hello", "world", None, "protein", float("nan")],
+            "!= hello",
+            [2, 4],
+        ),
+        (
+            [1, 2, None, 3, float("nan")],
+            "!= 2",
+            [1, 4],
+        ),
+    ],
+)
+def test_find_relation_excludes_missing_values(
+    backend,
+    values,
+    relation,
+    expected_rows,
+):
+    backend._cache["sample"] = OrderedDict({
+        "value": values,
+    })
+
+    matches = backend.find_relation("value", relation)
+
+    assert [
+        match.row_num for match in matches
+    ] == expected_rows
+
+
+@pytest.mark.parametrize(
+    "values,expected_std",
+    [
+        ([1, 2, 3], (2 / 3) ** 0.5),
+        ([5], 0.0),
+    ],
+)
+def test_summary_population_standard_deviation(
+    backend,
+    values,
+    expected_std,
+):
+    backend._cache["sample"] = OrderedDict({
+        "score": values,
+    })
+
+    summary = backend.summary("sample")
+
+    row = summary.loc[
+        summary["column"] == "score"
+    ].iloc[0]
+
+    assert row["std_dev"] == pytest.approx(expected_std)
+
+
+def test_list_empty_cache_has_no_output(
+    backend,
+    capsys,
+):
+    assert backend.list() == []
+    assert backend.list(collection=True) == []
+
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("use_query_artifacts", [False, True])
+def test_find_relation_missing_column_warning(
+    backend,
+    capsys,
+    use_query_artifacts,
+):
+    backend._cache["sample"] = OrderedDict({
+        "name": ["alpha", "beta"],
+    })
+
+    if use_query_artifacts:
+        matches = backend.query_artifacts(
+            "missing_column = alpha"
+        )
+    else:
+        matches = backend.find_relation(
+            "missing_column",
+            "= alpha",
+        )
+
+    assert matches == []
+
+    assert capsys.readouterr().out.strip() == (
+        "WARNING: 'missing_column' is not a column in this cache. "
+        "Run a dict query that returns it first."
+    )
+
+
+def test_find_relation_empty_table_warning(
+    backend,
+    capsys,
+):
+    backend._cache["sample"] = OrderedDict({
+        "score": [],
+    })
+
+    assert backend.find_relation("score", "> 5") == []
+
+    assert capsys.readouterr().out.strip() == (
+        "WARNING: Could not find any rows where "
+        "score > 5 in this cache."
+    )
+
+
+def test_find_relation_preserves_original_query(
+    backend,
+    capsys,
+):
+    backend._cache["sample"] = OrderedDict({
+        "score": [1, 2, 3],
+    })
+
+    query = "score   >=   100"
+
+    assert backend.query_artifacts(query) == []
+
+    assert capsys.readouterr().out.strip() == (
+        f"WARNING: Could not find any rows where "
+        f"{query} in this cache."
+    )

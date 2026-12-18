@@ -1015,7 +1015,10 @@ class RCSBPDB(Webserver):
         if dict_return:
             return table
 
-        return pd.DataFrame(table)
+        df = pd.DataFrame(table)
+        df.attrs["table_name"] = resolved
+
+        return df
 
 
     def _parse_relation(self, relation):
@@ -1489,22 +1492,27 @@ class RCSBPDB(Webserver):
             if not any(
                 operator in query for operator in self.operators
             ) and not re.search(r"\([^)]*\)", query):
-                matches = self.find_cell(query)
-            else:
-                column_name, relation = self.check_relational_query(query)
-                matches = self.find_relation(column_name, relation)
+                return self.find_cell(query)
 
-            if not matches:
-                print(f"WARNING: No cached values matched the query: {query}")
+            column_name, relation = self.check_relational_query(query)
 
-            return matches
+            return self.find_relation(
+                column_name,
+                relation,
+                original_query=query,
+            )
+
+        if not query:
+            raise ValueError("Input query dictionary cannot be empty.")
 
         params = dict(query)
         self._validate_params(params)
         identifiers = self._extract_identifiers_from_params(params)
 
         if identifiers:
-            table_name, rows, schema = self._query_selected_entries(identifiers)
+            table_name, rows, schema = self._query_selected_entries(
+                identifiers
+            )
         else:
             table_name, rows, schema = self._query_discovery(params)
 
@@ -1626,10 +1634,19 @@ class RCSBPDB(Webserver):
 
                 matches.append(value_object)
 
+        if not matches:
+            print(f"WARNING: {query_object} is not a value in this cache")
+
         return matches
 
 
-    def find_relation(self, column_name, relation, **kwargs):
+    def find_relation(
+        self,
+        column_name,
+        relation,
+        original_query=None,
+        **kwargs,
+    ):
         """Filter one cached table and return matching DSI ValueObjects.
 
         If dataset_id or raw_metadata occurs in multiple cached
@@ -1679,6 +1696,10 @@ class RCSBPDB(Webserver):
         ]
 
         if not matching_tables:
+            print(
+                f"WARNING: '{column_name}' is not a column in this cache. "
+                "Run a dict query that returns it first."
+            )
             return []
 
         if (
@@ -1710,12 +1731,12 @@ class RCSBPDB(Webserver):
             dict_return=False,
         )
 
-        if dataframe.empty:
-            return []
+        # Exclude missing values before relational comparisons.
+        filter_data = dataframe.dropna(
+            subset=[column_name]
+        ).copy()
 
         if operator in {">", "<", ">=", "<=", "range"}:
-            filter_data = dataframe.copy()
-
             filter_data[column_name] = pd.to_numeric(
                 filter_data[column_name],
                 errors="coerce",
@@ -1725,10 +1746,7 @@ class RCSBPDB(Webserver):
                 subset=[column_name]
             )
 
-        elif operator in {"==", "!=", "contains"}:
-            filter_data = dataframe
-
-        else:
+        elif operator not in {"==", "!=", "contains"}:
             raise ValueError(
                 f"Unsupported relation operator: {operator}"
             )
@@ -1785,11 +1803,26 @@ class RCSBPDB(Webserver):
 
             matches.append(value_object)
 
+        if not matches:
+            where = (
+                original_query
+                if original_query is not None
+                else f"{column_name} {relation}"
+            )
+
+            print(
+                f"WARNING: Could not find any rows where "
+                f"{where} in this cache."
+            )
+
         return matches
 
 
     def list(self, collection=False, **kwargs):
         table_names = list(self._cache.keys())
+
+        if not table_names:
+            return []
 
         if collection:
             return table_names
@@ -1799,6 +1832,7 @@ class RCSBPDB(Webserver):
             print(f"\nTable: {table_name}")
             print(f"  - num of columns: {df.shape[1]}")
             print(f"  - num of rows: {df.shape[0]}")
+
         print()
 
 
@@ -1904,7 +1938,7 @@ class RCSBPDB(Webserver):
                     row["min"] = numeric_series.min()
                     row["max"] = numeric_series.max()
                     row["avg"] = numeric_series.mean()
-                    row["std_dev"] = numeric_series.std()
+                    row["std_dev"] = numeric_series.std(ddof=0)
 
                 elif (
                     not non_null.empty

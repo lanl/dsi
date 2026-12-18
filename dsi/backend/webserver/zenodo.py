@@ -55,6 +55,7 @@ import json
 import os
 import re
 from collections import OrderedDict
+from copy import deepcopy
 from textwrap import dedent
 from urllib.parse import urlparse
 
@@ -62,7 +63,6 @@ import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-from copy import deepcopy
 from dsi.backend.webserver import Webserver
 
 
@@ -276,22 +276,21 @@ class Zenodo(Webserver):
             )
 
         if isinstance(query, str):
+            original_query = query
             query = query.strip()
 
             if not any(
                 operator in query for operator in self.operators
             ) and not re.search(r"\([^)]*\)", query):
-                matches = self.find_cell(query)
-            else:
-                column_name, relation = self.check_relational_query(query)
-                matches = self.find_relation(column_name, relation)
+                return self.find_cell(query)
 
-            if not matches:
-                print(
-                    f"WARNING: No cached values matched the query: {query}"
-                )
+            column_name, relation = self.check_relational_query(query)
 
-            return matches
+            return self.find_relation(
+                column_name,
+                relation,
+                original_query=original_query,
+            )
 
         params = dict(query)
         self._validate_params(params)
@@ -346,7 +345,10 @@ class Zenodo(Webserver):
         if dict_return:
             return table
 
-        return pd.DataFrame(table)
+        df = pd.DataFrame(table)
+        df.attrs["table_name"] = table_name
+
+        return df
 
 
     def process_artifacts(self, **kwargs):
@@ -600,7 +602,9 @@ class Zenodo(Webserver):
                 & df.notna()
             ).any(axis=1)
 
-            for row_idx, row_data in df.loc[matching_rows].iterrows():
+            for row_idx, row_data in df.loc[
+                matching_rows
+            ].iterrows():
                 val = self.ValueObject()
                 val.t_name = table_name
                 val.c_name = list(df.columns)
@@ -610,10 +614,19 @@ class Zenodo(Webserver):
 
                 matches.append(val)
 
+        if not matches:
+            print(f"WARNING: {query_object} is not a value in this cache")
+
         return matches
 
 
-    def find_relation(self, column_name, relation, **kwargs):
+    def find_relation(
+        self,
+        column_name,
+        relation,
+        original_query=None,
+        **kwargs,
+    ):
         """Filter one cached table and return one-indexed ValueObjects.
 
         If a column occurs in multiple cached tables, dataset_id
@@ -643,6 +656,10 @@ class Zenodo(Webserver):
         ]
 
         if not matching_tables:
+            print(
+                f"WARNING: '{column_name}' is not a column in this cache. "
+                "Run a dict query that returns it first."
+            )
             return []
 
         if len(matching_tables) > 1:
@@ -669,11 +686,8 @@ class Zenodo(Webserver):
 
         df = pd.DataFrame(self._cache[table_name])
 
-        if df.empty:
-            return []
-
-        series = df[column_name]
-        valid = series.notna()
+        # Exclude missing values before relational comparisons.
+        series = df[column_name].dropna()
 
         if operator in {">", "<", ">=", "<=", "range"}:
             numeric = pd.to_numeric(series, errors="coerce")
@@ -700,10 +714,12 @@ class Zenodo(Webserver):
                         target,
                         numeric=True,
                     )
+
                 except ValueError:
                     equal = pd.Series(
                         False,
                         index=series.index,
+                        dtype=bool,
                     )
 
             else:
@@ -737,8 +753,12 @@ class Zenodo(Webserver):
 
         matches = []
 
+        matching_indices = series.index[
+            mask.fillna(False)
+        ]
+
         for index, row in df.loc[
-            (valid & mask).fillna(False)
+            matching_indices
         ].iterrows():
             match = self.ValueObject()
             match.t_name = table_name
@@ -749,12 +769,29 @@ class Zenodo(Webserver):
 
             matches.append(match)
 
+        if not matches:
+            where = (
+                original_query
+                if original_query is not None
+                else f"{column_name} {relation}"
+            )
+
+            print(
+                f"WARNING: Could not find any rows where "
+                f"{where} in this cache."
+            )
+
         return matches
 
 
     def list(self, collection=False, **kwargs):
+        table_names = list(self._cache.keys())
+
+        if not table_names:
+            return []
+
         if collection:
-            return list(self._cache.keys())
+            return table_names
 
         for name, table in self._cache.items():
             df = pd.DataFrame(table)

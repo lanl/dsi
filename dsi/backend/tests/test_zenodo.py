@@ -12,7 +12,7 @@ independent tests without requiring live Zenodo API access.
 
 Run from the repository root with:
 
-    python -m pytest -v dsi/backends/tests/test_zenodo.py
+    python -m pytest -v dsi/backend/tests/test_zenodo.py
 """
 
 from collections import OrderedDict
@@ -416,6 +416,9 @@ def test_zenodo_cached_tables(loaded_backend):
 
     datasets = loaded_backend.get_table("datasets")
     resources = loaded_backend.get_table("resources")
+
+    assert datasets.attrs["table_name"] == "datasets"
+    assert resources.attrs["table_name"] == "resources"
 
     assert datasets["dataset_id"].tolist() == TEST_RECORD_IDS
     assert set(resources["dataset_id"]).issubset(
@@ -1282,13 +1285,34 @@ def test_zenodo_empty_results(empty_result_backend):
         assert result.empty
         assert list(result.columns) == columns
 
-def test_zenodo_string_query_is_local(loaded_backend, monkeypatch):
-    request = Mock(side_effect=AssertionError("Unexpected API call"))
-    monkeypatch.setattr(loaded_backend, "_request", request)
+
+def test_zenodo_string_query_is_local(
+    loaded_backend,
+    monkeypatch,
+    capsys,
+):
+    request = Mock(
+        side_effect=AssertionError("Unexpected API call")
+    )
+
+    monkeypatch.setattr(
+        loaded_backend,
+        "_request",
+        request,
+    )
+
+    capsys.readouterr()
 
     assert loaded_backend.query_artifacts("climate")
     assert loaded_backend.query_artifacts("format = csv")
-    assert loaded_backend.query_artifacts("nonexistent-value") == []
+
+    assert loaded_backend.query_artifacts(
+        "nonexistent-value"
+    ) == []
+
+    assert capsys.readouterr().out.strip() == (
+        "WARNING: nonexistent-value is not a value in this cache"
+    )
 
     request.assert_not_called()
 
@@ -1409,3 +1433,150 @@ def test_zenodo_tier1_skips_url_validation(
     assert result.iloc[0]["resource_count"] == 2
 
     validate.assert_not_called()
+
+# =============================================================================
+# 14) Standardized backend behavior
+# =============================================================================
+
+@pytest.mark.parametrize(
+    "values,relation,expected_rows",
+    [
+        (
+            ["hello", "world", None, "climate", float("nan")],
+            "!= hello",
+            [2, 4],
+        ),
+        (
+            [1, 2, None, 3, float("nan")],
+            "!= 2",
+            [1, 4],
+        ),
+    ],
+)
+def test_zenodo_relation_excludes_missing_values(
+    empty_backend,
+    values,
+    relation,
+    expected_rows,
+):
+    empty_backend._cache["datasets"] = OrderedDict({
+        "value": values,
+    })
+
+    matches = empty_backend.find_relation(
+        "value",
+        relation,
+    )
+
+    assert [
+        match.row_num for match in matches
+    ] == expected_rows
+
+
+def test_zenodo_list_empty_cache_returns_empty_list(
+    empty_backend,
+    capsys,
+):
+    assert empty_backend.list() == []
+    assert empty_backend.list(collection=True) == []
+
+    assert capsys.readouterr().out == ""
+
+
+def test_zenodo_find_cell_missing_value_warning(
+    empty_backend,
+    capsys,
+):
+    empty_backend._cache["datasets"] = OrderedDict({
+        "title": ["alpha", "beta"],
+    })
+
+    assert empty_backend.find_cell("unknown") == []
+
+    assert capsys.readouterr().out.strip() == (
+        "WARNING: unknown is not a value in this cache"
+    )
+
+
+@pytest.mark.parametrize("use_query_artifacts", [False, True])
+def test_zenodo_find_relation_missing_column_warning(
+    empty_backend,
+    capsys,
+    use_query_artifacts,
+):
+    empty_backend._cache["datasets"] = OrderedDict({
+        "title": ["alpha", "beta"],
+    })
+
+    if use_query_artifacts:
+        matches = empty_backend.query_artifacts(
+            "missing_column = alpha"
+        )
+    else:
+        matches = empty_backend.find_relation(
+            "missing_column",
+            "= alpha",
+        )
+
+    assert matches == []
+
+    assert capsys.readouterr().out.strip() == (
+        "WARNING: 'missing_column' is not a column in this cache. "
+        "Run a dict query that returns it first."
+    )
+
+
+def test_zenodo_find_relation_no_matching_rows_warning(
+    empty_backend,
+    capsys,
+):
+    empty_backend._cache["datasets"] = OrderedDict({
+        "score": [1, 2, 3],
+    })
+
+    assert empty_backend.find_relation(
+        "score",
+        "> 100",
+    ) == []
+
+    assert capsys.readouterr().out.strip() == (
+        "WARNING: Could not find any rows where "
+        "score > 100 in this cache."
+    )
+
+
+def test_zenodo_find_relation_empty_table_warning(
+    empty_backend,
+    capsys,
+):
+    empty_backend._cache["datasets"] = OrderedDict({
+        "score": [],
+    })
+
+    assert empty_backend.find_relation(
+        "score",
+        "> 5",
+    ) == []
+
+    assert capsys.readouterr().out.strip() == (
+        "WARNING: Could not find any rows where "
+        "score > 5 in this cache."
+    )
+
+
+def test_zenodo_preserves_original_query_warning(
+    empty_backend,
+    capsys,
+):
+    empty_backend._cache["datasets"] = OrderedDict({
+        "score": [1, 2, 3],
+    })
+
+    query = "score   >=   100"
+
+    assert empty_backend.query_artifacts(query) == []
+
+    assert capsys.readouterr().out.strip() == (
+        f"WARNING: Could not find any rows where "
+        f"{query} in this cache."
+    )
