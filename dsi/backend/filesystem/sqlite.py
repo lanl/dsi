@@ -412,7 +412,10 @@ class Sqlite(Filesystem):
             - If `dict_return` is False: returns a DataFrame
             - If `dict_return` is True: returns an OrderedDict
         """
-        return self.query_artifacts(query=f'SELECT * FROM {self._sql_table_name(table_name)}', dict_return=dict_return)
+        sql_name = self._sql_table_name(table_name)
+        if not self.cur.execute(f"PRAGMA table_info({sql_name})").fetchall():
+            raise ValueError(f"'{table_name}' does not exist in this database")
+        return self.query_artifacts(query=f'SELECT * FROM {sql_name}', dict_return=dict_return)
 
 
 
@@ -859,6 +862,8 @@ class Sqlite(Filesystem):
                 df = pd.read_sql_query(f"SELECT {sql_list} FROM {table_name} LIMIT {num_rows};", self.con)
             except Exception:
                 raise sqlite3.Error("'display_cols' was incorrect. It must be a list of column names in the table")
+        if df.empty:
+            raise ValueError(f"Table '{table_name}' is empty.")
         df.attrs["max_rows"] = self.cur.execute(f"SELECT COUNT(*) FROM {table_name};").fetchone()[0]
         df = df.astype(object).where(df.notna(), None)
         return df

@@ -452,7 +452,12 @@ class DuckDB(Filesystem):
             - If `dict_return` is False: returns a DataFrame
             - If `dict_return` is True: returns an OrderedDict
         """
-        return self.query_artifacts(query=f'SELECT * FROM {self._sql_table_name(table_name)}', dict_return=dict_return)
+        sql_name = self._sql_table_name(table_name)
+        duckdb_table_name = sql_name[1:-1] if sql_name[0] == '"' and sql_name[-1] == '"' else sql_name
+        if self.cur.execute("SELECT COUNT(*) FROM information_schema.tables WHERE table_name = ?",
+                            [duckdb_table_name]).fetchone()[0] == 0:
+            raise ValueError(f"'{table_name}' does not exist in this DuckDB database")
+        return self.query_artifacts(query=f'SELECT * FROM {sql_name}', dict_return=dict_return)
 
 
 
@@ -894,20 +899,22 @@ class DuckDB(Filesystem):
 
             If None (default), all columns are displayed.
         """
-        table_name = self._sql_table_name(table_name)
-        duckdb_table_name = table_name[1:-1] if table_name[0] == '"' and table_name[-1] == '"' else table_name
-        if self.cur.execute(f"""SELECT COUNT(*) FROM information_schema.tables 
-                                WHERE table_name = '{duckdb_table_name}'""").fetchone()[0] == 0:
+        sql_name = self._sql_table_name(table_name)
+        duckdb_table_name = sql_name[1:-1] if sql_name[0] == '"' and sql_name[-1] == '"' else sql_name
+        if self.cur.execute(f"SELECT COUNT(*) FROM information_schema.tables WHERE table_name = ?",
+                            [duckdb_table_name]).fetchone()[0] == 0:
             raise ValueError(f"'{table_name}' does not exist in this DuckDB database")
         if display_cols is None:
-            df = self.cur.execute(f"SELECT * FROM {table_name} LIMIT {num_rows};").fetchdf()
+            df = self.cur.execute(f"SELECT * FROM {sql_name} LIMIT {num_rows};").fetchdf()
         else:
             sql_list = ", ".join(self.duckdb_compatible_name(c.replace('-', '_')) for c in display_cols)
             try:
-                df = self.cur.execute(f"SELECT {sql_list} FROM {table_name} LIMIT {num_rows};").fetchdf()
+                df = self.cur.execute(f"SELECT {sql_list} FROM {sql_name} LIMIT {num_rows};").fetchdf()
             except Exception:
                 raise duckdb.Error("'display_cols' was incorrect. It must be a list of column names in the table")
-        df.attrs["max_rows"] = self.cur.execute(f"SELECT COUNT(*) FROM {table_name};").fetchone()[0]
+        if df.empty:
+            raise ValueError(f"Table '{table_name}' is empty.")
+        df.attrs["max_rows"] = self.cur.execute(f"SELECT COUNT(*) FROM {sql_name};").fetchone()[0]
         df = df.astype(object).where(df.notna(), None)
         return df
 
