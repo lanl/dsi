@@ -666,7 +666,7 @@ class Zenodo(Webserver):
                     equal = pd.Series(False, index=series.index, dtype=bool)
 
             else:
-                equal = (series.astype(str).str.casefold() == target.casefold())
+                equal = (series.astype(str) == target)
 
             mask = equal if operator == "==" else ~equal
 
@@ -715,13 +715,16 @@ class Zenodo(Webserver):
 
         for name, table in self._cache.items():
             df = pd.DataFrame(table)
-            print(f"{name}: ({len(df)} rows, {len(df.columns)} cols)")
+            print(f"\nTable: {name}")
+            print(f"  - num of columns: {df.shape[1]}")
+            print(f"  - num of rows: {df.shape[0]}")
+        print()
 
 
     def num_tables(self, **kwargs):
         """Print and return the number of cached tables."""
         table_count = len(self._cache)
-        print(f"{table_count} tables loaded")
+        print(f"Database now has {table_count} table{'s' if table_count != 1 else ''}")
         return table_count
 
 
@@ -730,7 +733,7 @@ class Zenodo(Webserver):
         df = self.get_table(table_name)
         max_rows = len(df)
 
-        if display_cols:
+        if display_cols is not None:
             missing = set(display_cols) - set(df.columns)
             if missing:
                 raise ValueError(f"Columns not found: {sorted(missing)}")
@@ -738,8 +741,6 @@ class Zenodo(Webserver):
 
         if num_rows:
             df = df.head(num_rows)
-
-        df = self._map_dataframe(df, lambda value: self._truncate_cell(value, max_chars=80))
 
         df.attrs["max_rows"] = max_rows
         return df
