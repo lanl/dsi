@@ -1,29 +1,25 @@
 """
-Example 5: Validate Zenodo file URLs and export tables to CSV.
+Example 5: Validate Zenodo resource URLs and export metadata.
 
 This example demonstrates:
 
-- loading Zenodo metadata
-- validating resource download URLs
-- exporting datasets/resources tables to CSV files
+- Tier 1 dataset discovery.
+- Tier 2 resource retrieval with automatic URL validation.
+- Optional manual revalidation of cached resource URLs.
+- Exporting datasets and validated resources to CSV.
 
-This example may make extra HTTP HEAD/GET requests because validate_urls()
-checks each resource URL. The query limit is kept small for that reason.
+This example retrieves metadata and URL pointers.
+It does not download the actual research data files.
 
 Output files:
 
-- examples/backends/zenodo/zenodo_datasets_export.csv
-- examples/backends/zenodo/zenodo_resources_export.csv
+- zenodo_datasets_export.csv
+- zenodo_resources_export.csv
 """
 
-import warnings
 from pathlib import Path
 
-from urllib3.exceptions import InsecureRequestWarning
-
 from dsi.backend.webserver.zenodo import Zenodo
-
-warnings.simplefilter("ignore", InsecureRequestWarning)
 
 
 def section(title):
@@ -33,35 +29,50 @@ def section(title):
 
 
 def main():
-    output_dir = Path("examples/backends/zenodo")
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = Path(__file__).resolve().parent
 
-    datasets_out = output_dir / "zenodo_datasets_export.csv"
-    resources_out = output_dir / "zenodo_resources_export.csv"
-
-    zenodo = Zenodo(
-        params={
-            "keywords": "climate",
-            "limit": 3,
-        },
-        verify_ssl=False,
-        validate_resource_urls=False,
+    datasets_out = (
+        output_dir / "zenodo_datasets_export.csv"
     )
 
+    resources_out = (
+        output_dir / "zenodo_resources_export.csv"
+    )
+
+    zenodo = Zenodo()
+
     try:
-        section("Loaded tables")
-        zenodo.list()
+        section("Tier 1: Discover datasets")
 
-        section("Validate resource URLs")
-        valid_list = zenodo.validate_urls()
-        print("Number of URLs checked:", len(valid_list))
-        print("First few validity values:", valid_list[:10])
+        datasets = zenodo.query_artifacts({
+            "keywords": "climate",
+            "limit": 3,
+        })
 
-        section("Get updated resources table")
-        resources = zenodo.get_table("resources")
+        print(
+            datasets[
+                ["dataset_id", "title", "resource_count"]
+            ].head()
+        )
+
+        if datasets.empty:
+            print("No datasets found.")
+            return
+
+        record_id = str(datasets.iloc[0]["dataset_id"])
+
+        section("Tier 2: Retrieve and validate resources")
+
+        resources = zenodo.query_artifacts({
+            "record_id": record_id,
+        })
+
+        print("Selected record ID:", record_id)
+        print("Validated resources returned:", len(resources))
 
         if resources.empty:
-            print("No resources found.")
+            print("No valid resource URLs found.")
+
         else:
             print(
                 resources[
@@ -74,15 +85,57 @@ def main():
                 ].head()
             )
 
-        section("Export datasets and resources")
+        section("Optional manual URL revalidation")
+
+        checks = zenodo.validate_urls("resources")
+
+        valid_count = sum(
+            check["is_valid"] for check in checks
+        )
+
+        invalid_count = len(checks) - valid_count
+
+        print("Number of URLs checked:", len(checks))
+        print("Valid URLs:", valid_count)
+        print("Invalid or unavailable URLs:", invalid_count)
+
+        for check in checks[:5]:
+            print("\nRow number:", check["row_num"])
+            print("URL:", check["url"])
+            print("Valid:", check["is_valid"])
+            print("HTTP status:", check["status_code"])
+            print("Content type:", check["content_type"])
+            print("Error:", check["error"])
+
+        section("Get updated cached tables")
+
         datasets = zenodo.get_table("datasets")
         resources = zenodo.get_table("resources")
 
-        datasets.to_csv(datasets_out, index=False)
-        resources.to_csv(resources_out, index=False)
+        valid_resources = resources.loc[
+            resources["url_valid"].eq(True)
+        ].copy()
 
-        print("Wrote:", datasets_out)
+        section("Export datasets and validated resources")
+
+        datasets.to_csv(
+            datasets_out,
+            index=False,
+        )
+
+        valid_resources.to_csv(
+            resources_out,
+            index=False,
+        )
+
+        print("Dataset rows exported:", len(datasets))
+        print("Resource rows exported:", len(valid_resources))
+
+        print("\nWrote:", datasets_out)
         print("Wrote:", resources_out)
+
+        section("Cached tables")
+        zenodo.list()
 
     finally:
         zenodo.close()

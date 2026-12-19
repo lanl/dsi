@@ -396,6 +396,12 @@ class DuckDB(Filesystem):
                 data = self.cur.execute(query).fetch_df()
                 if isVerbose:
                     print(data)
+            except duckdb.CatalogException as e:
+                m = re.search(r"Table with name (.+?) does not exist", str(e))
+                if not m:
+                    raise
+                print(f"WARNING: {m.group(1)} does not exist in this database")
+                return OrderedDict() if dict_return else pd.DataFrame()
             except Exception as e:
                 message = str(e)
                 if "Table" in message and "does not exist" in message:
@@ -452,7 +458,12 @@ class DuckDB(Filesystem):
             - If `dict_return` is False: returns a DataFrame
             - If `dict_return` is True: returns an OrderedDict
         """
-        return self.query_artifacts(query=f'SELECT * FROM {self._sql_table_name(table_name)}', dict_return=dict_return)
+        sql_name = self._sql_table_name(table_name)
+        duckdb_table_name = sql_name[1:-1] if sql_name[0] == '"' and sql_name[-1] == '"' else sql_name
+        if self.cur.execute("SELECT COUNT(*) FROM information_schema.tables WHERE table_name = ?",
+                            [duckdb_table_name]).fetchone()[0] == 0:
+            raise ValueError(f"'{table_name}' does not exist in this DuckDB database")
+        return self.query_artifacts(query=f'SELECT * FROM {sql_name}', dict_return=dict_return)
 
 
 
@@ -718,8 +729,10 @@ class DuckDB(Filesystem):
             colList = self.cur.execute(f"PRAGMA table_info({sql_table});").fetchall()
             plain_cols = [col[1] for col in colList]
             sql_cols = [self.duckdb_compatible_name(c) for c in plain_cols]
-            table_row_query = f"""SELECT '{table}', ROW_NUMBER() OVER () AS row_number, '{', '.join(plain_cols)}', *
-                                    FROM {sql_table} WHERE """
+            table_row_query = (f"SELECT '{table}', row_number, '{', '.join(plain_cols)}', * EXCLUDE (row_number) "
+                    f"FROM (SELECT ROW_NUMBER() OVER () AS row_number, * FROM {sql_table}) WHERE ")
+            # table_row_query = f"""SELECT '{table}', ROW_NUMBER() OVER () AS row_number, '{', '.join(plain_cols)}', *
+            #                         FROM {sql_table} WHERE """
             table_row_query += " OR ".join(f"CAST({c} AS TEXT) ILIKE ?" for c in sql_cols) + ";"
 
             params = (f"%{query_object}%",) * len(sql_cols)
@@ -739,6 +752,7 @@ class DuckDB(Filesystem):
             return value_obj_list
 
         print(f"WARNING: {query_object} is not a value in this database")
+        return []
 
 
 
@@ -806,7 +820,7 @@ class DuckDB(Filesystem):
 
         if not output_data and len(all_tables) == 1:
             val = f' {old_col_name} {old_relation} '
-            print(f"WARNING: Could not find any rows where  {original_query if original_query is not None else val}  in this database.")
+            print(f"WARNING: Could not find any rows where {original_query if original_query is not None else val} in this database.")
         if len(all_tables) > 1:
             print(f"WARNING: '{old_col_name}' appeared in more than one table. Can only do a relational query on one table")
             print("Use `dsi.query('SQL QUERY')` to retrieve the matching rows for a specific table")
@@ -842,7 +856,7 @@ class DuckDB(Filesystem):
                                      WHERE table_schema = 'main' AND table_type = 'BASE TABLE'
                                      """).fetchall()
         if not tableList:
-            return None
+            return []
         tableList = [table[0] for table in tableList]
 
         info_list = []
@@ -894,20 +908,22 @@ class DuckDB(Filesystem):
 
             If None (default), all columns are displayed.
         """
-        table_name = self._sql_table_name(table_name)
-        duckdb_table_name = table_name[1:-1] if table_name[0] == '"' and table_name[-1] == '"' else table_name
-        if self.cur.execute(f"""SELECT COUNT(*) FROM information_schema.tables 
-                                WHERE table_name = '{duckdb_table_name}'""").fetchone()[0] == 0:
+        sql_name = self._sql_table_name(table_name)
+        duckdb_table_name = sql_name[1:-1] if sql_name[0] == '"' and sql_name[-1] == '"' else sql_name
+        if self.cur.execute(f"SELECT COUNT(*) FROM information_schema.tables WHERE table_name = ?",
+                            [duckdb_table_name]).fetchone()[0] == 0:
             raise ValueError(f"'{table_name}' does not exist in this DuckDB database")
         if display_cols is None:
-            df = self.cur.execute(f"SELECT * FROM {table_name} LIMIT {num_rows};").fetchdf()
+            df = self.cur.execute(f"SELECT * FROM {sql_name} LIMIT {num_rows};").fetchdf()
         else:
             sql_list = ", ".join(self.duckdb_compatible_name(c.replace('-', '_')) for c in display_cols)
             try:
-                df = self.cur.execute(f"SELECT {sql_list} FROM {table_name} LIMIT {num_rows};").fetchdf()
+                df = self.cur.execute(f"SELECT {sql_list} FROM {sql_name} LIMIT {num_rows};").fetchdf()
             except Exception:
                 raise duckdb.Error("'display_cols' was incorrect. It must be a list of column names in the table")
-        df.attrs["max_rows"] = self.cur.execute(f"SELECT COUNT(*) FROM {table_name};").fetchone()[0]
+        if df.empty:
+            raise ValueError(f"Table '{table_name}' is empty.")
+        df.attrs["max_rows"] = self.cur.execute(f"SELECT COUNT(*) FROM {sql_name};").fetchone()[0]
         df = df.astype(object).where(df.notna(), None)
         return df
 
@@ -972,7 +988,7 @@ class DuckDB(Filesystem):
                         MIN("{col_name}"),
                         MAX("{col_name}"),
                         AVG("{col_name}"),
-                        STDDEV_SAMP("{col_name}")
+                        STDDEV_POP("{col_name}")
                     FROM {table_name}
                     WHERE isfinite("{col_name}")
                 """).fetchone()
