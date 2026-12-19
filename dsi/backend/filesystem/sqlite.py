@@ -768,7 +768,7 @@ class Sqlite(Filesystem):
 
         if not output_data and len(all_tables) == 1:
             val = f' {old_col_name} {old_relation} '
-            print(f"WARNING: Could not find any rows where  {original_query if original_query is not None else val}  in this database.")
+            print(f"WARNING: Could not find any rows where {original_query if original_query is not None else val} in this database.")
         if len(all_tables) > 1:
             print(f"WARNING: '{old_col_name}' appeared in more than one table. Can only do a relational query on one table")
             print("Use `dsi.query('SQL QUERY')` to retrieve the matching rows for a specific table")

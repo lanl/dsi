@@ -396,6 +396,12 @@ class DuckDB(Filesystem):
                 data = self.cur.execute(query).fetch_df()
                 if isVerbose:
                     print(data)
+            except duckdb.CatalogException as e:
+                m = re.search(r"Table with name (.+?) does not exist", str(e))
+                if not m:
+                    raise
+                print(f"WARNING: {m.group(1)} does not exist in this database")
+                return OrderedDict() if dict_return else pd.DataFrame()
             except Exception as e:
                 message = str(e)
                 if "Table" in message and "does not exist" in message:
@@ -814,7 +820,7 @@ class DuckDB(Filesystem):
 
         if not output_data and len(all_tables) == 1:
             val = f' {old_col_name} {old_relation} '
-            print(f"WARNING: Could not find any rows where  {original_query if original_query is not None else val}  in this database.")
+            print(f"WARNING: Could not find any rows where {original_query if original_query is not None else val} in this database.")
         if len(all_tables) > 1:
             print(f"WARNING: '{old_col_name}' appeared in more than one table. Can only do a relational query on one table")
             print("Use `dsi.query('SQL QUERY')` to retrieve the matching rows for a specific table")
