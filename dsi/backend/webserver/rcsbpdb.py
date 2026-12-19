@@ -1479,28 +1479,15 @@ class RCSBPDB(Webserver):
         one DataFrame. A string performs a local cache search and returns a
         list of ValueObjects containing matching rows.
         """
-        if not (
-            isinstance(query, dict)
-            or (isinstance(query, str) and query.strip())
-        ):
-            raise ValueError(
-                "Input query must be a dictionary of parameters "
-                "or a nonempty string."
-            )
+        if not (isinstance(query, dict) or (isinstance(query, str) and query.strip())):
+            raise ValueError("Input query must be a dictionary of parameters or a nonempty string.")
 
         if isinstance(query, str):
-            if not any(
-                operator in query for operator in self.operators
-            ) and not re.search(r"\([^)]*\)", query):
+            if not any(operator in query for operator in self.operators) and not re.search(r"\([^)]*\)", query):
                 return self.find_cell(query)
 
             column_name, relation = self.check_relational_query(query)
-
-            return self.find_relation(
-                column_name,
-                relation,
-                original_query=query,
-            )
+            return self.find_relation(column_name, relation)
 
         if not query:
             raise ValueError("Input query dictionary cannot be empty.")
@@ -1510,9 +1497,7 @@ class RCSBPDB(Webserver):
         identifiers = self._extract_identifiers_from_params(params)
 
         if identifiers:
-            table_name, rows, schema = self._query_selected_entries(
-                identifiers
-            )
+            table_name, rows, schema = self._query_selected_entries(identifiers)
         else:
             table_name, rows, schema = self._query_discovery(params)
 
@@ -1640,13 +1625,7 @@ class RCSBPDB(Webserver):
         return matches
 
 
-    def find_relation(
-        self,
-        column_name,
-        relation,
-        original_query=None,
-        **kwargs,
-    ):
+    def find_relation(self, column_name, relation, **kwargs):
         """Filter one cached table and return matching DSI ValueObjects.
 
         If dataset_id or raw_metadata occurs in multiple cached
@@ -1674,13 +1653,8 @@ class RCSBPDB(Webserver):
 
         Row numbers in returned ValueObjects are one-indexed.
         """
-        if not isinstance(column_name, str) or not isinstance(
-            relation, str
-        ):
-            raise TypeError(
-                "find_relation() expects a string column name "
-                "and relation."
-            )
+        if not isinstance(column_name, str) or not isinstance(relation, str):
+            raise TypeError("find_relation() expects a string column name and relation.")
 
         column_name = column_name.strip()
 
@@ -1696,16 +1670,10 @@ class RCSBPDB(Webserver):
         ]
 
         if not matching_tables:
-            print(
-                f"WARNING: '{column_name}' is not a column in this cache. "
-                "Run a dict query that returns it first."
-            )
+            print(f"WARNING: '{column_name}' is not a column in this cache. First run a dict query")
             return []
 
-        if (
-            len(matching_tables) > 1
-            and column_name in {"dataset_id", "raw_metadata"}
-        ):
+        if (len(matching_tables) > 1 and column_name in {"dataset_id", "raw_metadata"}):
             dataset_tables = [
                 table_name
                 for table_name in matching_tables
@@ -1726,51 +1694,32 @@ class RCSBPDB(Webserver):
 
         table_name = matching_tables[0]
 
-        dataframe = self.get_table(
-            table_name,
-            dict_return=False,
-        )
+        dataframe = self.get_table(table_name, dict_return=False)
 
         # Exclude missing values before relational comparisons.
-        filter_data = dataframe.dropna(
-            subset=[column_name]
-        ).copy()
+        filter_data = dataframe.dropna(subset=[column_name]).copy()
 
         if operator in {">", "<", ">=", "<=", "range"}:
-            filter_data[column_name] = pd.to_numeric(
-                filter_data[column_name],
-                errors="coerce",
-            )
-
-            filter_data = filter_data.dropna(
-                subset=[column_name]
-            )
+            filter_data[column_name] = pd.to_numeric(filter_data[column_name], errors="coerce")
+            filter_data = filter_data.dropna(subset=[column_name])
 
         elif operator not in {"==", "!=", "contains"}:
-            raise ValueError(
-                f"Unsupported relation operator: {operator}"
-            )
+            raise ValueError(f"Unsupported relation operator: {operator}")
 
         column = filter_data[column_name]
 
         if operator == ">":
             filtered = filter_data[column > value]
-
         elif operator == "<":
             filtered = filter_data[column < value]
-
         elif operator == ">=":
             filtered = filter_data[column >= value]
-
         elif operator == "<=":
             filtered = filter_data[column <= value]
-
         elif operator == "==":
             filtered = filter_data[column == value]
-
         elif operator == "!=":
             filtered = filter_data[column != value]
-
         elif operator == "contains":
             filtered = filter_data[
                 column.astype(str).str.contains(
@@ -1784,10 +1733,7 @@ class RCSBPDB(Webserver):
         elif operator == "range":
             minimum, maximum = value
 
-            filtered = filter_data[
-                (column >= minimum)
-                & (column <= maximum)
-            ]
+            filtered = filter_data[(column >= minimum) & (column <= maximum)]
 
         matches = []
 
@@ -1804,16 +1750,7 @@ class RCSBPDB(Webserver):
             matches.append(value_object)
 
         if not matches:
-            where = (
-                original_query
-                if original_query is not None
-                else f"{column_name} {relation}"
-            )
-
-            print(
-                f"WARNING: Could not find any rows where "
-                f"{where} in this cache."
-            )
+            print(f"WARNING: Could not find any rows where {column_name} {relation} in this cache.")
 
         return matches
 
@@ -1852,10 +1789,7 @@ class RCSBPDB(Webserver):
         resolved = self._resolve_table_name(table_name)
 
         if resolved not in self._cache:
-            raise ValueError(
-                f"display() could not find table '{table_name}'. "
-                f"Available tables: {self.list(True)}"
-            )
+            raise ValueError(f"display() could not find table '{table_name}'")
 
         df = self.get_table(resolved)
 
@@ -1868,10 +1802,7 @@ class RCSBPDB(Webserver):
             missing_cols = [col for col in display_cols if col not in df.columns]
 
             if missing_cols:
-                raise ValueError(
-                    f"display() could not find column(s) {missing_cols} "
-                    f"in table '{resolved}'. Available columns: {list(df.columns)}"
-                )
+                raise ValueError(f"display() could not find column(s) {missing_cols} in table '{resolved}'")
 
             df = df[display_cols]
 
@@ -1957,15 +1888,7 @@ class RCSBPDB(Webserver):
 
             return pd.DataFrame(
                 rows,
-                columns=[
-                    "column",
-                    "type",
-                    "unique",
-                    "min",
-                    "max",
-                    "avg",
-                    "std_dev",
-                ],
+                columns=["column", "type", "unique", "min", "max", "avg", "std_dev"],
             )
 
         if table_name is not None:
