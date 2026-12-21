@@ -311,7 +311,7 @@ The backend returns five DSI tables:
 4. **denodo_columns** - One row per column of a view
 5. **denodo_properties** - One row per custom property of a view
 
-Each `dsi.query({...})` fills one of them: a search fills the first, `{"databases": [...]}` the second, `{"views": True}` the third, and `{"columns": <scope>}` the fourth. `{"columns": ...}` returns `denodo_columns`; `denodo_properties` comes from the same requests and is cached alongside it, so read it with `dsi.get_table("denodo_properties", collection=True)`. Only fetched tables are listed, but `get_table()` returns an empty table with all its columns for one that has not been fetched yet.
+Each `dsi.query({...})` fills one of them: a search fills the first, `{"databases": [...]}` the second, `{"views": True}` the third, and `{"columns": <scope>}` the fourth. `{"columns": ...}` returns `denodo_columns`; `denodo_properties` comes from the same requests and is cached alongside it, so read it with `dsi.get_table("denodo_properties", collection=True)`. Only fetched tables are listed, and `get_table()` raises an error for a table that has not been fetched yet.
 
 The first three are cheap - a few dozen requests at most. **The last two cost one request per view**, so they take a required scope rather than a default. See *Cost* under the `denodo_columns` section.
 

@@ -17,8 +17,8 @@ Table                      Filled by                                   Cost
 =========================  ==========================================  ========================
 
 A string query searches the tables already fetched. ``get_schema()``
-describes every query, and ``get_table()`` returns an empty table with all
-of its columns for a table that has not been fetched yet.
+describes every query, and ``get_table()`` raises for a table that has not
+been fetched yet.
 
 ``denodo_columns`` and ``denodo_properties`` come from the same per-view
 request, so one harvest fills both. That request takes roughly a second
@@ -1532,19 +1532,19 @@ class Denodo(Webserver):
         never changes the cache.
 
         `table_name` : str
-            Name of a registered table (a key of self.schemas).
+            Name of a table already fetched into the cache (see list()).
         `dict_return` : bool, default False
             True -> column-oriented OrderedDict; False -> pandas DataFrame
             with attrs["table_name"] set.
-            An empty table still has every column of its schema.
+            A query that matched nothing still gives every column of its schema.
         """
-        if table_name not in self.schemas:
+        if table_name not in self._cache:
             raise ValueError(
-                f"Table '{table_name}' not found. "
-                f"Available tables: {list(self.schemas)}"
+                f"Table '{table_name}' not found in the cache. "
+                f"Cached tables: {list(self._cache)}. "
+                "Fetch it first with a query (see get_schema())."
             )
-        table = deepcopy(self._cache.get(table_name)) or \
-            self._rows_to_table([], self.schemas[table_name])
+        table = deepcopy(self._cache[table_name])
 
         if dict_return:
             return table

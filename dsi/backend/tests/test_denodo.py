@@ -330,6 +330,9 @@ def test_get_table(backend):
     with pytest.raises(ValueError):
         backend.get_table("nonexistent_table")
 
+    with pytest.raises(ValueError, match="not found in the cache"):
+        backend.get_table("denodo_views")   # a real table, but not fetched yet
+
 
 def test_empty_result_still_has_every_column():
     d = make_backend(keywords="x")
@@ -478,7 +481,8 @@ def test_close_resets_state():
     d.close()
 
     assert list(d._cache) == []
-    assert d.get_table("denodo_search_results").shape == (0, len(Denodo.SEARCH_SCHEMA))
+    with pytest.raises(ValueError):
+        d.get_table("denodo_search_results")
 
 
 def test_probe_without_configuration(monkeypatch):
@@ -572,12 +576,12 @@ def test_normalize_description_splits_text_and_url():
 # =============================================================================
 # 7) The databases table
 # =============================================================================
-def test_databases_table_is_registered_and_empty_by_default():
-    """Registering a schema is enough: the table exists before any fetch."""
+def test_databases_table_is_registered_but_not_cached_before_fetch():
+    """The schema is registered, but get_table() raises until the table is fetched."""
     backend = make_backend(keywords="test")
-    table = backend.get_table("denodo_databases")
-    assert list(table.columns) == Denodo.DATABASES_SCHEMA
-    assert table.shape == (0, len(Denodo.DATABASES_SCHEMA))
+    assert backend.schemas["denodo_databases"] == Denodo.DATABASES_SCHEMA
+    with pytest.raises(ValueError, match="not found in the cache"):
+        backend.get_table("denodo_databases")
     backend.close()
 
 
@@ -643,12 +647,12 @@ def test_the_databases_path_makes_exactly_two_calls():
 # =============================================================================
 # 8) The views table
 # =============================================================================
-def test_views_table_is_registered_and_empty_by_default():
-    """Registering a schema is enough: the table exists before any fetch."""
+def test_views_table_is_registered_but_not_cached_before_fetch():
+    """The schema is registered, but get_table() raises until the table is fetched."""
     backend = make_backend(keywords="test")
-    table = backend.get_table("denodo_views")
-    assert list(table.columns) == Denodo.VIEWS_SCHEMA
-    assert table.shape == (0, len(Denodo.VIEWS_SCHEMA))
+    assert backend.schemas["denodo_views"] == Denodo.VIEWS_SCHEMA
+    with pytest.raises(ValueError, match="not found in the cache"):
+        backend.get_table("denodo_views")
     backend.close()
 
 
@@ -747,13 +751,13 @@ FAKE_DETAIL = {
 
 
 def test_columns_and_properties_tables_are_registered():
-    """Both tables exist with all their columns before any harvest."""
+    """Both schemas are registered; get_table() raises until a harvest fills them."""
     backend = make_backend(keywords="test")
     for name, schema in (("denodo_columns", Denodo.COLUMNS_SCHEMA),
                          ("denodo_properties", Denodo.PROPERTIES_SCHEMA)):
-        table = backend.get_table(name)
-        assert list(table.columns) == schema
-        assert table.shape == (0, len(schema))
+        assert backend.schemas[name] == schema
+        with pytest.raises(ValueError, match="not found in the cache"):
+            backend.get_table(name)
     backend.close()
 
 
