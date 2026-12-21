@@ -1193,24 +1193,63 @@ def test_zenodo_validate_urls(loaded_backend):
 # =============================================================================
 
 def test_zenodo_list_and_count(loaded_backend, capsys):
-    assert loaded_backend.list(collection=True) == ["datasets", "resources"]
+    assert loaded_backend.list(collection=True) == [
+        "datasets",
+        "resources",
+    ]
+
     assert loaded_backend.list() is None
     assert loaded_backend.num_tables() == 2
-    assert "2 tables loaded" in capsys.readouterr().out
+
+    assert (
+        "Database now has 2 tables"
+        in capsys.readouterr().out
+    )
 
 
 def test_zenodo_summary(loaded_backend):
+    expected_columns = [
+        "column",
+        "type",
+        "unique",
+        "min",
+        "max",
+        "avg",
+        "std_dev",
+    ]
+
     summary = loaded_backend.summary()
 
+    assert isinstance(summary, list)
     assert len(summary) == 3
     assert summary[0] == ["datasets", "resources"]
-    assert all(isinstance(df, pd.DataFrame) for df in summary[1:])
+
+    for table_name, summary_df in zip(
+        summary[0],
+        summary[1:],
+    ):
+        assert isinstance(summary_df, pd.DataFrame)
+
+        assert list(summary_df.columns) == expected_columns
+
+        original_df = loaded_backend.get_table(table_name)
+
+        assert summary_df["column"].tolist() == list(
+            original_df.columns
+        )
+
+        pd.testing.assert_frame_equal(
+            summary_df,
+            loaded_backend.summary(table_name),
+        )
 
     dataset_summary = loaded_backend.summary("datasets")
 
-    assert isinstance(dataset_summary, pd.DataFrame)
-    assert dataset_summary.iloc[0]["table_name"] == "datasets"
-    assert dataset_summary.iloc[0]["num_rows"] == 2
+    assert len(dataset_summary) == len(Zenodo.DATASET_COLUMNS)
+
+    resource_summary = loaded_backend.summary("resources")
+
+    assert len(resource_summary) == len(Zenodo.RESOURCE_COLUMNS)
 
     with pytest.raises(ValueError):
         loaded_backend.summary("missing_table")
@@ -1522,7 +1561,7 @@ def test_zenodo_find_relation_missing_column_warning(
 
     assert capsys.readouterr().out.strip() == (
         "WARNING: 'missing_column' is not a column in this cache. "
-        "Run a dict query that returns it first."
+        "First run a dict query"
     )
 
 
@@ -1564,7 +1603,7 @@ def test_zenodo_find_relation_empty_table_warning(
     )
 
 
-def test_zenodo_preserves_original_query_warning(
+def test_zenodo_uses_normalized_query_warning(
     empty_backend,
     capsys,
 ):
@@ -1577,6 +1616,138 @@ def test_zenodo_preserves_original_query_warning(
     assert empty_backend.query_artifacts(query) == []
 
     assert capsys.readouterr().out.strip() == (
-        f"WARNING: Could not find any rows where "
-        f"{query} in this cache."
+        "WARNING: Could not find any rows where "
+        "score >= '100' in this cache."
     )
+
+# =============================================================================
+# 15) Column-level statistical summaries
+# =============================================================================
+
+@pytest.mark.parametrize(
+    "values,expected_min,expected_max,expected_avg,expected_std",
+    [
+        ([1, 2, 3], 1, 3, 2.0, (2 / 3) ** 0.5),
+        ([5], 5, 5, 5.0, 0.0),
+        ([1, None, 3], 1, 3, 2.0, 1.0),
+        ([100, 200, 300], 100, 300, 200.0, (20000 / 3) ** 0.5),
+    ],
+)
+def test_zenodo_summary_numeric_statistics(
+    empty_backend,
+    values,
+    expected_min,
+    expected_max,
+    expected_avg,
+    expected_std,
+):
+    empty_backend._cache["sample"] = OrderedDict({
+        "size": values,
+    })
+
+    summary = empty_backend.summary("sample")
+    row = summary.set_index("column").loc["size"]
+
+    assert row["unique"] == len(
+        pd.Series(values).dropna().unique()
+    )
+
+    assert row["min"] == pytest.approx(expected_min)
+    assert row["max"] == pytest.approx(expected_max)
+    assert row["avg"] == pytest.approx(expected_avg)
+    assert row["std_dev"] == pytest.approx(expected_std)
+
+
+def test_zenodo_summary_nested_metadata(empty_backend):
+    empty_backend._cache["datasets"] = OrderedDict({
+        "creators": [
+            [{"name": "Author A"}],
+            [{"name": "Author B"}],
+            [{"name": "Author A"}],
+            None,
+        ],
+        "resource_type": [
+            {"type": "dataset"},
+            {"type": "dataset"},
+            {"type": "software"},
+            None,
+        ],
+    })
+
+    summary = empty_backend.summary("datasets").set_index(
+        "column"
+    )
+
+    assert summary.loc["creators", "unique"] == 2
+    assert summary.loc["resource_type", "unique"] == 2
+
+    for column in ["creators", "resource_type"]:
+        for statistic in ["min", "max", "avg", "std_dev"]:
+            assert pd.isna(summary.loc[column, statistic])
+
+
+def test_zenodo_summary_text_statistics(empty_backend):
+    empty_backend._cache["resources"] = OrderedDict({
+        "format": ["csv", "json", "csv", None],
+    })
+
+    summary = empty_backend.summary("resources")
+    row = summary.set_index("column").loc["format"]
+
+    assert row["unique"] == 2
+    assert row["min"] == "csv"
+    assert row["max"] == "json"
+    assert pd.isna(row["avg"])
+    assert pd.isna(row["std_dev"])
+
+
+def test_zenodo_summary_all_missing_values(empty_backend):
+    empty_backend._cache["sample"] = OrderedDict({
+        "size": [None, float("nan")],
+    })
+
+    summary = empty_backend.summary("sample")
+    row = summary.set_index("column").loc["size"]
+
+    assert row["unique"] == 0
+
+    for statistic in ["min", "max", "avg", "std_dev"]:
+        assert pd.isna(row[statistic])
+
+
+def test_zenodo_summary_empty_cached_table(empty_backend):
+    empty_backend._cache["resources"] = OrderedDict({
+        "name": [],
+        "size": [],
+    })
+
+    summary = empty_backend.summary("resources")
+
+    assert summary["column"].tolist() == ["name", "size"]
+    assert summary["unique"].tolist() == [0, 0]
+
+    assert summary[
+        ["min", "max", "avg", "std_dev"]
+    ].isna().all().all()
+
+
+def test_zenodo_summary_empty_cache(empty_backend):
+    assert empty_backend.summary() == [[]]
+
+
+def test_zenodo_summary_preserves_cache(empty_backend):
+    empty_backend._cache["datasets"] = OrderedDict({
+        "resource_count": [1, 2, 3],
+        "keywords": [
+            ["climate"],
+            ["battery"],
+            ["climate", "wildfire"],
+        ],
+    })
+
+    original_cache = empty_backend.process_artifacts()
+
+    empty_backend.summary()
+    empty_backend.summary("datasets")
+
+    assert empty_backend.process_artifacts() == original_cache

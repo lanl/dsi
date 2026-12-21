@@ -337,119 +337,59 @@ class Zenodo(Webserver):
             Dictionary input: remote API queries
             ------------------------------------
             The query tier is automatically determined by the input
-            parameters. Both tiers return a pandas DataFrame and
-            update the corresponding cached table.
+            parameters. Returns one pandas DataFrame and updates the cache.
+            The cached table name is available in result.attrs["table_name"].
 
             Tier 1 - Dataset discovery
             --------------------------
-            Discover Zenodo records and retrieve dataset-level metadata.
-
             Search parameters:
                 keywords, q, communities, resource_type, access_right
 
             Pagination and sorting:
-                limit, size, page, sort
-
-            Default search limit: 25 records.
+                limit, size, page, sort (default limit: 25)
 
             Examples:
-
                 {"keywords": "climate", "limit": 5}
-
                 {"q": "climate AND wildfire"}
-
-                {"resource_type": "dataset"}
-
-                {"communities": "example-community"}
-
-            To retrieve dataset-level metadata using a known DOI:
-
                 {"q": 'doi:"10.5281/zenodo.16537543"'}
 
-            Returns:
-                Dataset IDs, DOIs, titles, descriptions, publication
-                dates, access rights, resource counts, and metadata URLs.
-
-            Cached table: datasets
-
-            Resource counts represent advertised files without
-            individual URL validation.
-
+            Returns dataset metadata in the datasets table.
+            Resource counts represent advertised files without URL validation.
 
             Tier 2 - Resource discovery
             ---------------------------
-            Retrieve file-level metadata using record IDs or DOIs.
+            Identifier parameters:
+                record_id, doi
 
             Examples:
-
                 {"record_id": "16537543"}
-
                 {"doi": "10.5281/zenodo.16537543"}
-
                 {"record_id": ["16537543", "16537544"]}
 
-            Record IDs and DOIs may be provided individually or as lists.
+            Identifiers accept single values or lists.
             Use either record_id or doi, not both.
+            Identifier lookups cannot include search or pagination parameters
+            or sorting.
 
-            Identifier lookups cannot be combined with search filters,
-            pagination, or sorting.
-
-            Returns:
-                Resource IDs, dataset IDs, file names, formats,
-                sizes, checksums, and validated download URLs.
-
-            Cached table: resources
-
-            Only resources with successfully validated URLs are
-            returned. Complete files are not downloaded.
-
+            Returns file metadata and validated download URLs in the
+            resources table without downloading files.
 
             String input: local cache queries
             --------------------------------
-            Search cached data without making additional API requests.
-
-            Plain strings perform case-insensitive substring matching
-            across all non-missing cell values, including numeric values.
-
-            Relational queries filter a specified column in one table.
+            Search cached data without additional API requests.
 
             Examples:
-
                 "climate"
-                "2"
-                "dataset_id = 16537543"
                 "format = csv"
-                "resource_count >= 2"
-                "title ~~ climate"
                 "size (100, 900)"
 
-            Supported relational operators:
+            Returns complete matching rows as DSI ValueObjects with
+            one-indexed row numbers, or an empty list if no matches exist.
 
-                >, <, >=, <=    Numeric comparisons
-                =, ==           Equality
-                !=              Inequality
-                ~, ~~           Case-insensitive literal contains
-                (min, max)      Inclusive numeric range
+            Shared dataset_id and raw_metadata columns prefer the datasets
+            table. Other ambiguous columns return an empty list with a warning.
 
-            Use single quotes for quoted relational values.
-
-            If dataset_id or raw_metadata occurs in both cached tables,
-            the datasets table is preferred. Other ambiguous columns
-            produce a warning and return an empty list.
-
-            String queries return complete matching rows as DSI
-            ValueObjects with one-indexed row numbers. Queries with
-            no matches return an empty list.
-
-
-            Cache behavior
-            --------------
-            The returned DataFrame identifies its cached table through:
-
-                result.attrs["table_name"]
-
-            Repeated dictionary queries replace the corresponding
-            cached table while preserving other cached tables.
+            Repeated dictionary queries replace the corresponding cached table.
         """).strip()
 
 
@@ -746,27 +686,113 @@ class Zenodo(Webserver):
         return df
 
 
-    def summary(self, table_name=None, **kwargs):
-        """Return summaries of cached tables."""
-        names = (
-            [self._resolve_table_name(table_name)]
-            if table_name
-            else self.list(collection=True)
-        )
+    def summary(self, table_name=None, *args, **kwargs):
+        """Return column-level statistics for cached tables."""
 
-        summaries = []
+        def is_complex_value(value):
+            return isinstance(value, (dict, list, tuple, set))
 
-        for name in names:
-            df = self.get_table(name)
+        def is_url_or_metadata_column(column):
+            return column in {
+                "raw_metadata",
+                "landing_page",
+                "metadata_url",
+                "download_url",
+                "endpoint_variables",
+            }
 
-            summaries.append(pd.DataFrame([{
-                "table_name": name,
-                "num_rows": len(df),
-                "num_columns": len(df.columns),
-                "columns": list(df.columns),
-            }]))
+        def is_long_text_series(series):
+            non_null = series.dropna()
 
-        return summaries[0] if table_name else [names] + summaries
+            if non_null.empty:
+                return False
+
+            return non_null.astype(str).str.len().max() > 80
+
+        def summarize_dataframe(df):
+            rows = []
+
+            for column in df.columns:
+                original_series = df[column]
+                non_null = original_series.dropna()
+
+                has_complex_values = (
+                    non_null.apply(is_complex_value).any()
+                    if not non_null.empty
+                    else False
+                )
+
+                safe_series = (
+                    non_null.astype(str)
+                    if has_complex_values
+                    else non_null
+                )
+
+                row = {
+                    "column": column,
+                    "type": str(original_series.dtype).upper(),
+                    "unique": int(safe_series.nunique()),
+                    "min": None,
+                    "max": None,
+                    "avg": None,
+                    "std_dev": None,
+                }
+
+                numeric_series = pd.to_numeric(
+                    non_null,
+                    errors="coerce",
+                ).dropna()
+
+                if (
+                    not non_null.empty
+                    and len(numeric_series) == len(non_null)
+                ):
+                    row["min"] = numeric_series.min()
+                    row["max"] = numeric_series.max()
+                    row["avg"] = numeric_series.mean()
+                    row["std_dev"] = numeric_series.std(ddof=0)
+
+                elif (
+                    not non_null.empty
+                    and not has_complex_values
+                    and not is_url_or_metadata_column(column)
+                    and not is_long_text_series(non_null)
+                ):
+                    try:
+                        row["min"] = non_null.min()
+                        row["max"] = non_null.max()
+
+                    except TypeError:
+                        row["min"] = None
+                        row["max"] = None
+
+                rows.append(row)
+
+            return pd.DataFrame(
+                rows,
+                columns=[
+                    "column",
+                    "type",
+                    "unique",
+                    "min",
+                    "max",
+                    "avg",
+                    "std_dev",
+                ],
+            )
+
+        if table_name is not None:
+            df = self.get_table(table_name)
+            return summarize_dataframe(df)
+
+        table_names = self.list(collection=True)
+
+        summary_tables = [
+            summarize_dataframe(self.get_table(name))
+            for name in table_names
+        ]
+
+        return [table_names] + summary_tables
 
 
     def close(self):

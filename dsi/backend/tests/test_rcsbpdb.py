@@ -199,22 +199,31 @@ def test_get_schema_describes_webserver_queries(backend):
 
     assert isinstance(schema, str)
 
-    assert "Tier 1" in schema
-    assert "Tier 2" in schema
-    assert "pandas DataFrame" in schema
-    assert "OrderedDict" in schema
-    assert "pdb_id" in schema
+    required_terms = [
+        "Dictionary input",
+        "String input",
+        "Tier 1",
+        "Tier 2",
+        "pandas DataFrame",
+        "OrderedDict",
+        "keywords",
+        "authors",
+        "experimental_method",
+        "pdb_id",
+        "doi",
+        "identifiers",
+        "automatically determined",
+        "matching rows",
+        "one-indexed",
+        "pdb_datasets_",
+        "pdb_resources_",
+        'result.attrs["table_name"]',
+    ]
 
-    assert "Dictionary input: retrieve data from RCSB PDB" in schema
-    assert "String input: search the in-memory cache" in schema
-    assert "does not make an RCSB PDB API request" in schema
-
-    assert "automatically determined" in schema
-    assert "complete" in schema
-    assert "matching rows" in schema
-    assert "one-indexed" in schema
+    assert all(term in schema for term in required_terms)
 
     assert "return_type" not in schema
+    assert "Other operations" not in schema
 
 
 # ---------------------------------------------------------------------------
@@ -1171,7 +1180,7 @@ def test_query_artifacts_warns_for_relational_no_match(
 
     assert capsys.readouterr().out.strip() == (
         "WARNING: Could not find any rows where "
-        "dataset_id = DOES_NOT_EXIST in this cache."
+        "dataset_id = 'DOES_NOT_EXIST' in this cache."
     )
 
 def test_validate_urls_uses_selected_resource_table(backend, monkeypatch):
@@ -1541,7 +1550,7 @@ def test_find_relation_missing_column_warning(
 
     assert capsys.readouterr().out.strip() == (
         "WARNING: 'missing_column' is not a column in this cache. "
-        "Run a dict query that returns it first."
+        "First run a dict query"
     )
 
 
@@ -1561,7 +1570,7 @@ def test_find_relation_empty_table_warning(
     )
 
 
-def test_find_relation_preserves_original_query(
+def test_find_relation_uses_normalized_query_warning(
     backend,
     capsys,
 ):
@@ -1574,6 +1583,6 @@ def test_find_relation_preserves_original_query(
     assert backend.query_artifacts(query) == []
 
     assert capsys.readouterr().out.strip() == (
-        f"WARNING: Could not find any rows where "
-        f"{query} in this cache."
+        "WARNING: Could not find any rows where "
+        "score >= '100' in this cache."
     )

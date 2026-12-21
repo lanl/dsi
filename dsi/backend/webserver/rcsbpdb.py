@@ -1090,248 +1090,72 @@ class RCSBPDB(Webserver):
 
 
     def get_schema(self) -> str:
-        """Describe RCSBPDB query inputs, results, and cache behavior."""
+        """Describe supported RCSBPDB queries and cached results."""
         return dedent("""
-            RCSBPDB webserver query guide
-            =============================
-
-            Initialization
-            --------------
-            RCSBPDB() opens an HTTP session, validates the RCSB Data API connection,
-            and creates an empty OrderedDict cache.
-
-            Initialization does not search for PDB entries or retrieve resources.
-
-
-            How queries work
-            ----------------
+            RCSBPDB Webserver Query Guide
+            ============================
 
             Dictionary input: retrieve data from RCSB PDB
+            --------------------------------------------
+            The query tier is automatically determined by the input
+            parameters. Returns one pandas DataFrame and updates the
+            corresponding OrderedDict table in the cache.
+            The cached table name is available in result.attrs["table_name"].
 
-                result = backend.query_artifacts(
-                    {"keywords": "hemoglobin", "limit": 5}
-                )
-
-            A dictionary query makes one or more requests to RCSB PDB.
-            The query tier is automatically determined by the input parameters.
-
-            Search filters select Tier 1 for dataset discovery.
-            PDB IDs and DOIs select Tier 2 for resource discovery.
-
-            No additional tier-selection parameter is required.
-
-            Each dictionary query returns one pandas DataFrame and stores the
-            corresponding column-oriented OrderedDict table in the backend's
-            in-memory cache.
-
-            The returned DataFrame contains its cached table name in:
-
-                result.attrs["table_name"]
-
-            Use that name with get_table(), display(), or summary(). Use list()
-            to inspect cached tables.
-
-            A later query that produces the same table name replaces the existing
-            cached table.
-
-            get_table() and process_artifacts() return independent copies of
-            cached data.
-
-            Modifying these returned objects does not modify the backend's
-            internal cache.
-
-
-            String input: search the in-memory cache
-
-                matches = backend.query_artifacts("hemoglobin")
-
-                matches = backend.query_artifacts("2")
-
-                matches = backend.query_artifacts("dataset_id = 1CBS")
-
-            A string query searches tables already stored in the backend's
-            in-memory cache. It does not make an RCSB PDB API request.
-
-            Run a dictionary query first to populate the cache. String queries
-            return a list of DSI ValueObjects. If no values match, the list is empty.
-
-
-            Tier 1: discover PDB entries
-            ----------------------------
-            Use a search filter to discover entries before selecting one.
-
-            Search filters:
-
-                keywords
-                    Full-text search. Example: "hemoglobin".
-
-                authors
-                    Search authors in the primary citation.
-
-                experimental_method
-                    Match an experimental method, such as "X-RAY DIFFRACTION".
+            Tier 1 - Dataset discovery
+            --------------------------
+            Search parameters:
+                keywords, authors, experimental_method
 
             Pagination:
-
-                limit
-                    Maximum number of results requested. Default: 10.
-
-                start
-                    Starting result offset. Default: 0.
-
-            Search behavior:
-
-                The backend requests entry identifiers from the RCSB Search API
-                automatically. No additional query-tier or identifier-type
-                parameter is required.
+                limit (default: 10), start (default: 0)
 
             Examples:
+                {"keywords": "hemoglobin", "limit": 5}
+                {"experimental_method": "X-RAY DIFFRACTION"}
 
-                backend.query_artifacts(
-                    {"keywords": "hemoglobin", "limit": 5}
-                )
+            Multiple search filters are combined using AND.
+            Returns entry metadata in a pdb_datasets_<query> table
+            without retrieving resource URLs.
 
-                backend.query_artifacts(
-                    {"experimental_method": "X-RAY DIFFRACTION", "limit": 5}
-                )
-
-            Return:
-                One DataFrame of high-level PDB entry metadata. Columns include
-                dataset_id, doi, title, description, experimental_method,
-                release_date, revision_date, and raw_metadata.
-
-            Cache:
-                One ordered table whose name begins with "pdb_datasets_".
-
-            Next step:
-                Select a dataset_id from the results and use it in a Tier 2 query.
-                Resource URLs are not retrieved during Tier 1 discovery.
-
-
-            Tier 2: retrieve resources for selected entries
-            -----------------------------------------------
-            Select one or more PDB IDs or RCSB-style DOIs.
+            Tier 2 - Resource discovery
+            ---------------------------
+            Identifier parameters:
+                pdb_id, doi, identifiers
 
             Examples:
+                {"pdb_id": "1CBS"}
+                {"doi": "10.2210/pdb4hhb/pdb"}
+                {"identifiers": ["1CBS", "10.2210/pdb4hhb/pdb"]}
 
-                backend.query_artifacts({"pdb_id": "1CBS"})
+            Identifiers accept single values or lists.
+            Returns file metadata and validated download URLs in a
+            pdb_resources_<identifiers> table without downloading files.
 
-                backend.query_artifacts({"doi": "10.2210/pdb4hhb/pdb"})
+            Uncertain URL validation raises a connection error.
+            Failed entry lookups return an error table when no successful
+            results exist. Mixed results return successful entries with
+            a warning.
 
-                backend.query_artifacts(
-                    {"identifiers": ["1CBS", "10.2210/pdb4hhb/pdb"]}
-                )
-
-            Return:
-                One DataFrame of resource metadata and download URLs. Columns include
-                resource_id, dataset_id, name, format, resource_type, and download_url.
-
-            URL validation:
-                Candidate resource URLs are checked before the result is returned
-                and cached. Only URLs that pass the check are included.
-
-                A temporary request failure may cause the query to raise an error
-                rather than silently return an incomplete table.
-
-                The query returns URL pointers; it does not download the files.
-
-            Cache:
-                One ordered table whose name begins with "pdb_resources_".
-
-
-            Errors
-            ------
-            Invalid identifiers and failed entry lookups are different from invalid
-            resource URLs.
-
-            If a query produces entry-lookup errors and no successful result, the
-            backend returns an error DataFrame and stores it in the cache.
-
-            For mixed successful and failed lookups, the backend returns the
-            successful table and emits a warning identifying the failed entries.
-            Query a failed identifier separately to inspect its error details.
-
-
-            Explore cached data with strings
-            --------------------------------
-            String queries search cached data; they do not make a new RCSB API call.
+            String input: search the in-memory cache
+            ---------------------------------------
+            Search cached data without additional API requests.
 
             Examples:
+                "hemoglobin"
+                "dataset_id = 1CBS"
+                "format ~~ pdb"
 
-                backend.query_artifacts("hemoglobin")
+            Returns complete matching rows as DSI ValueObjects with
+            one-indexed row numbers, or an empty list if no matches exist.
 
-                backend.query_artifacts("2")
+            Shared dataset_id and raw_metadata columns prefer a unique
+            dataset table. Other unresolved column ambiguities return
+            an empty list with a warning.
 
-                backend.query_artifacts("dataset_id = 1CBS")
-
-                backend.query_artifacts("format ~~ pdb")
-
-            Plain string queries perform case-insensitive substring matching
-            against string representations of all non-missing cached cell values,
-            including numeric and Boolean values.
-
-            Each matching row is returned once per table.
-
-            String conversion is used only for comparison. Returned rows contain
-            values from the original DataFrame rather than the string-converted
-            DataFrame.
-
-            Relational queries return matching rows from only one cached table.
-
-            If dataset_id or raw_metadata is present in multiple cached tables,
-            a unique dataset table whose name begins with "pdb_datasets_" is
-            preferred.
-
-            If the specified column exists in only one cached table, that table
-            is searched.
-
-            If multiple dataset tables remain applicable, or multiple resource
-            tables are applicable without a preferred dataset table, a warning
-            is printed and an empty list is returned.
-
-            For other columns present in multiple cached tables, a warning is
-            printed and an empty list is returned.
-
-            Both query types return lists of DSI ValueObjects containing complete
-            matching rows.
-
-            The relational operators are:
-
-                >, <, >=, <=    Numeric comparisons
-                =, ==           Equality
-                !=              Inequality
-                ~, ~~           Case-insensitive literal contains
-                (min, max)      Inclusive numeric range
-
-            Row numbers returned by find_cell() and find_relation() are one-indexed.
-
-            Queries with no matches return an empty list.
-
-
-            Other operations
-            ----------------
-                backend.list()
-                    List cached tables.
-
-                backend.get_table(table_name)
-                    Return a copy of one cached table as a DataFrame
-                    or an OrderedDict with dict_return=True.
-
-                backend.process_artifacts()
-                    Return an independent copy of all cached tables.
-
-                backend.num_tables()
-                    Print and return the number of cached tables.
-
-                backend.display(table_name)
-                    Preview a cached table.
-
-                backend.summary(table_name)
-                    Summarize one cached table.
-
-                backend.close()
-                    Close the HTTP session and clear the cache.
-            """).strip()
+            Repeated dictionary queries producing the same table name
+            replace that table.
+        """).strip()
 
 
     def num_tables(self, **kwargs):
