@@ -34,7 +34,7 @@ GET https://zenodo.org/api/records?q=climate&size=5&page=1
 GET https://zenodo.org/api/records/16537543
 ```
 
-The backend automatically builds request parameters from the user-provided `params` dictionary.
+The backend automatically builds request parameters from the dictionary passed to `query_artifacts()`.
 
 </details>
 
@@ -42,13 +42,11 @@ The backend automatically builds request parameters from the user-provided `para
 
 ## Current Integration Status
 
-The Zenodo backend currently works as a **direct backend**:
+The Zenodo examples use the **direct backend** after the rebase onto `core_refactor`:
 
 ```python
-from dsi.backends.zenodo import Zenodo
+from dsi.backend.webserver.zenodo import Zenodo
 ```
-
-At this stage, Zenodo is **not yet exposed through the user-facing `DSI(backend_name="Zenodo")` wrapper** unless `dsi.py` and `core.py` are updated to include it.
 
 Use the direct backend examples in:
 
@@ -56,13 +54,7 @@ Use the direct backend examples in:
 examples/backends/zenodo/
 ```
 
-Do not use:
-
-```python
-DSI(backend_name="Zenodo", ...)
-```
-
-until Zenodo is officially added to the supported DSI backend list.
+All five direct backend examples have been executed successfully. Shared `DSI(backend_name="Zenodo")` integration is a separate validation step; the broader DSI tests previously encountered a Python 3.11 compatibility issue in shared code.
 
 ---
 
@@ -70,13 +62,23 @@ until Zenodo is officially added to the supported DSI backend list.
 
 ### Initialize the Backend
 
+Initialization validates the connection and creates an empty `OrderedDict` cache. No records or resources are retrieved automatically.
+
 ```python
-from dsi.backends.zenodo import Zenodo
-zenodo = Zenodo(
-    params={"keywords": "climate", "limit": 5},
-    verify_ssl=False
-)
+from dsi.backend.webserver.zenodo import Zenodo
+zenodo = Zenodo()
+print(zenodo.list(collection=True))  # []
 ```
+
+Discover datasets (Tier 1), then retrieve resources (Tier 2) explicitly:
+
+```python
+datasets = zenodo.query_artifacts({"keywords": "climate", "limit": 3})
+if not datasets.empty:
+    resources = zenodo.query_artifacts({"record_id": str(datasets.iloc[0]["dataset_id"])})
+```
+
+Each dictionary query returns one DataFrame, with its table name in `result.attrs["table_name"]`. The following table-inspection snippets assume both queries have been executed.
 
 ### List Available Tables
 
@@ -84,11 +86,11 @@ zenodo = Zenodo(
 zenodo.list()
 ```
 
-Example output:
+Illustrative output (live counts vary):
 
 ```text
 datasets: (3 rows, 23 cols)
-resources: (22 rows, 14 cols)
+resources: (1 rows, 14 cols)
 ```
 
 To return table names as a Python list:
@@ -122,103 +124,72 @@ zenodo.close()
 A context manager is also supported:
 
 ```python
-from dsi.backends.zenodo import Zenodo
-with Zenodo(
-    params={"keywords": "climate", "limit": 5},
-    verify_ssl=False
-) as zenodo:
+from dsi.backend.webserver.zenodo import Zenodo
+with Zenodo() as zenodo:
+    datasets = zenodo.query_artifacts({"keywords": "climate", "limit": 5})
+    if not datasets.empty:
+        resources = zenodo.query_artifacts({"record_id": str(datasets.iloc[0]["dataset_id"])})
     zenodo.list()
-    datasets = zenodo.get_table("datasets")
-    resources = zenodo.get_table("resources")
 ```
 
 ---
 
 ## Supported Search Parameters
 
-The backend supports flexible querying through a unified `params` interface.
+The backend accepts dictionaries through `query_artifacts()` on an initialized instance. Search filters select Tier 1 dataset discovery; record IDs or DOIs select Tier 2 validated resource retrieval. No explicit tier selector is required. The default search limit is 25. Use one identifier key at a time and do not combine identifiers with search filters, pagination or sorting. Use either `q` or `keywords`, and matching values if both `limit` and `size` are supplied.
 
 ### Keyword Search
 
-Search Zenodo records using a free-text query.
+Search Zenodo records using a free-text query (Tier 1).
 
 ```python
-zenodo = Zenodo(
-    params={"keywords": "climate", "limit": 10},
-    verify_ssl=False
-)
-```
-
-Convenience constructor:
-
-```python
-zenodo = Zenodo(
-    keywords="climate",
-    limit=10,
-    verify_ssl=False
-)
+datasets = zenodo.query_artifacts({"keywords": "climate", "limit": 10})
 ```
 
 ### Query String Search
 
-Use Zenodo-style query text through `q`.
+Use Zenodo-style query text through `q` (Tier 1).
 
 ```python
-zenodo = Zenodo(
-    params={"q": "climate change", "limit": 10},
-    verify_ssl=False
-)
+datasets = zenodo.query_artifacts({"q": "climate change", "limit": 10})
+```
+
+For dataset-level metadata by DOI, use a search expression:
+
+```python
+datasets = zenodo.query_artifacts({"q": 'doi:"10.5281/zenodo.16537543"'})
 ```
 
 ### Record ID Lookup
 
-Load a specific Zenodo record by record ID.
+Retrieve validated resources for a specific Zenodo record (Tier 2).
 
 ```python
-zenodo = Zenodo(
-    params={"record_id": "16537543"},
-    verify_ssl=False
-)
+resources = zenodo.query_artifacts({"record_id": "16537543"})
 ```
 
-Convenience constructor:
+Multiple IDs use the same parameter:
 
 ```python
-zenodo = Zenodo(
-    record_id="16537543",
-    verify_ssl=False
-)
+resources = zenodo.query_artifacts({"record_id": ["16537543", "16537545"]})
 ```
 
 ### DOI Lookup
 
-Load a specific Zenodo record by DOI.
+Retrieve validated resources using a DOI (Tier 2).
 
 ```python
-zenodo = Zenodo(
-    params={"doi": "10.5281/zenodo.16537543"},
-    verify_ssl=False
-)
+resources = zenodo.query_artifacts({"doi": "10.5281/zenodo.16537543"})
 ```
 
-Convenience constructor:
-
-```python
-zenodo = Zenodo(
-    doi="10.5281/zenodo.16537543",
-    verify_ssl=False
-)
-```
+The `doi` parameter also accepts a list of DOIs.
 
 ### Limit Results
 
 Control the maximum number of records returned from a search.
 
 ```python
-zenodo = Zenodo(
-    params={"keywords": "battery materials", "limit": 3},
-    verify_ssl=False
-)
+datasets = zenodo.query_artifacts({"keywords": "battery materials", "limit": 3})
 ```
 
 ### Pagination
@@ -226,14 +197,11 @@ zenodo = Zenodo(
 Use `page` to retrieve a specific result page.
 
 ```python
-zenodo = Zenodo(
-    params={
+datasets = zenodo.query_artifacts({
         "keywords": "climate",
         "limit": 10,
         "page": 2
-    },
-    verify_ssl=False
-)
+    })
 ```
 
 ### Sorting
@@ -241,14 +209,11 @@ zenodo = Zenodo(
 Pass a Zenodo-supported sort value.
 
 ```python
-zenodo = Zenodo(
-    params={
+datasets = zenodo.query_artifacts({
         "keywords": "climate",
         "limit": 10,
         "sort": "mostrecent"
-    },
-    verify_ssl=False
-)
+    })
 ```
 
 ### Community Search
@@ -256,14 +221,11 @@ zenodo = Zenodo(
 Search records associated with a Zenodo community.
 
 ```python
-zenodo = Zenodo(
-    params={
+datasets = zenodo.query_artifacts({
         "keywords": "climate",
         "communities": "ecfunded",
         "limit": 10
-    },
-    verify_ssl=False
-)
+    })
 ```
 
 ### Resource Type Search
@@ -271,14 +233,11 @@ zenodo = Zenodo(
 Filter by Zenodo resource type.
 
 ```python
-zenodo = Zenodo(
-    params={
+datasets = zenodo.query_artifacts({
         "keywords": "climate",
         "resource_type": "dataset",
         "limit": 10
-    },
-    verify_ssl=False
-)
+    })
 ```
 
 ### Access Right Search
@@ -286,14 +245,11 @@ zenodo = Zenodo(
 Filter by access rights.
 
 ```python
-zenodo = Zenodo(
-    params={
+datasets = zenodo.query_artifacts({
         "keywords": "climate",
         "access_right": "open",
         "limit": 10
-    },
-    verify_ssl=False
-)
+    })
 ```
 
 ---
@@ -321,13 +277,13 @@ zenodo = Zenodo(
 
 ## Tables
 
-The backend returns exactly two DSI tables:
+The backend supports two stable table names, initially absent from the empty cache:
 
 1. **`datasets`** - Record-level Zenodo metadata, one row per Zenodo record.
 
-2. **`resources`** - File-level Zenodo metadata, one row per file attached to a Zenodo record.
+2. **`resources`** - File-level Zenodo metadata, one row per successfully validated resource URL.
 
-The backend does **not** create an errors table.
+Each dictionary query creates or replaces only its corresponding cached table and preserves the other table. The backend does **not** create an errors table.
 
 ---
 
@@ -354,10 +310,10 @@ The `datasets` table contains one row per Zenodo record.
 | `keywords` | Keywords returned by Zenodo |
 | `version` | Record version, when provided |
 | `communities` | Zenodo community metadata |
-| `resource_count` | Number of file resources associated with the record |
+| `resource_count` | Number of advertised file resources associated with the record (not a validated count) |
 | `usability_label` | Backend-generated label based on file formats |
 | `api_status` | Backend-generated status, such as `ok` or `ok_no_files` |
-| `query_source` | Indicates whether the data came from `keywords`, `q`, `record_id`, `doi`, or generic params |
+| `query_source` | Indicates the query source, such as `keywords`, `q`, or other search parameters |
 | `raw_metadata` | JSON string containing selected original Zenodo metadata |
 | `notes` | Reserved notes column, currently `None` |
 
@@ -372,7 +328,7 @@ print(datasets_df[["dataset_id", "doi", "title", "resource_count"]])
 
 ## `resources` Table
 
-The `resources` table contains one row per file attached to a Zenodo record.
+The `resources` table contains one row per successfully validated file resource associated with a selected Zenodo record.
 
 The backend retrieves file metadata but does not automatically download files.
 
@@ -390,7 +346,7 @@ The backend retrieves file metadata but does not automatically download files.
 | `mimetype` | File MIME type, when available |
 | `resource_type` | Parent record resource type |
 | `source` | Source field inside the Zenodo record, usually `zenodo.files[]` |
-| `url_valid` | URL validation result; `None` until URL validation is run |
+| `url_valid` | `True` for returned Tier 2 resources; may change to `False` after manual revalidation |
 | `raw_metadata` | JSON string containing original Zenodo file metadata |
 
 Example:
@@ -417,8 +373,8 @@ The `dataset_id` field in the `datasets` table matches the `dataset_id` field in
 This creates a one-to-many relationship:
 
 - One Zenodo record appears once in `datasets`.
-- Each attached file appears as one row in `resources`.
-- A single Zenodo record may have zero, one, or many file resources.
+- Each successfully validated file resource appears as one row in `resources`.
+- A single Zenodo record may have zero, one, or many file resources. Only records present in both independently queried tables can be joined by `dataset_id`.
 
 Example:
 
@@ -510,11 +466,11 @@ print(datasets_df[["title", "resource_count", "usability_label"]])
 zenodo.list()
 ```
 
-Example output:
+Illustrative output (live counts vary):
 
 ```text
 datasets: (3 rows, 23 cols)
-resources: (22 rows, 14 cols)
+resources: (1 rows, 14 cols)
 ```
 
 ### Return Table Names
@@ -580,58 +536,39 @@ print(
 ### Get Schema
 
 ```python
-schema = zenodo.get_schema()
-print(schema)
+print(zenodo.get_schema())
 ```
 
-Example output:
+The returned text is a query guide, not SQL DDL. It describes initialization, automatic Tier 1 and Tier 2 selection, supported parameters and relational operators, automatic URL validation, and cache behavior.
 
-```text
-CREATE TABLE datasets (
-    dataset_id TEXT,
-    concept_record_id TEXT,
-    doi TEXT,
-    ...
-);
-CREATE TABLE resources (
-    resource_id TEXT,
-    dataset_id TEXT,
-    source_repository TEXT,
-    ...
-);
+```python
+print(zenodo.num_tables())
 ```
+
+`num_tables()` prints and returns the number of cached tables.
 
 ---
 
 ## Filtering Loaded Tables
 
-The Zenodo backend follows the RCSBPDB-style read-only Webserver backend pattern. It does not implement `query_artifacts()` for filtering because it is not a SQL backend.
-
-Use `find_relation()` for local filtering of already-loaded tables.
+Use string input to `query_artifacts()` to filter cached tables without another API request.
 
 ```python
-zenodo = Zenodo(
-    params={"keywords": "climate", "limit": 5},
-    verify_ssl=False
-)
-
-dataset_matches = zenodo.find_relation("resource_count >= 0")
-resource_matches = zenodo.find_relation("size >= 0")
-
-for match in dataset_matches:
-    print(match.to_dict())
-
-for match in resource_matches:
-    print(match.to_dict())
+zenodo = Zenodo()
+datasets = zenodo.query_artifacts({"keywords": "climate", "limit": 5})
+resources = zenodo.query_artifacts({"record_id": "16537543"})
+for query in ["resource_count >= 0", "size >= 0", "title ~~ climate"]:
+    for match in zenodo.query_artifacts(query):
+        print(match.t_name, match.row_num, dict(zip(match.c_name, match.value)))
 ```
 
-> **Note:** `find_relation()` returns a list of `ValueObject` instances for local table filtering. `query_artifacts()` intentionally raises `NotImplementedError`.
+> **Note:** String queries return lists of ValueObjects containing complete matching rows. Row numbers are one-indexed and no matches return an empty list.
 
 ---
 
 ## Find Methods
 
-The Zenodo backend supports RCSBPDB-style find methods.
+The Zenodo backend supports RCSBPDB-style find methods. `find()`, `find_table()` and `find_column()` are legacy methods; prefer `query_artifacts()` for user-facing queries. `find_cell()` and `find_relation()` are used internally for string queries.
 
 ### `find()`
 
@@ -644,7 +581,7 @@ The Zenodo backend supports RCSBPDB-style find methods.
 ```python
 matches = zenodo.find("doi")
 for match in matches:
-    print(match.to_dict())
+    print(match.t_name, match.c_name, match.value)
 ```
 
 ### `find_table()`
@@ -654,7 +591,7 @@ Search input across table names.
 ```python
 matches = zenodo.find_table("data")
 for match in matches:
-    print(match.to_dict())
+    print(match.t_name, match.c_name, match.value)
 ```
 
 ### `find_column()`
@@ -664,90 +601,73 @@ Search input across column names.
 ```python
 matches = zenodo.find_column("doi")
 for match in matches:
-    print(match.to_dict())
+    print(match.t_name, match.c_name, match.value)
 ```
 
 ### `find_cell()`
 
-Search input across cell values and return matching rows as `ValueObject` instances.
+Search input across cell values and return complete matching rows as `ValueObject` instances, once per row. No row-selection argument is needed. Prefer the public string query interface.
 
 ```python
-matches = zenodo.find_cell("Zenodo")
+matches = zenodo.query_artifacts("Zenodo")
 for match in matches:
-    print(match.to_dict())
+    print(match.t_name, match.c_name, match.value)
 ```
 
 ### `find_relation()`
 
-Filter rows using a column-level relation.
-
-Split-argument style:
+Filter cached rows using a column-level relation. Internally, `find_relation(column_name, relation)` returns ValueObjects only. Use the public string query interface:
 
 ```python
-matches = zenodo.find_relation("resource_count", ">= 1")
-```
-
-One-string condition style:
-
-```python
-matches = zenodo.find_relation("resource_count >= 1")
-```
-
-String contains search:
-
-```python
-matches = zenodo.find_relation("title", "~ climate")
-```
-
-Exact format search:
-
-```python
-matches = zenodo.find_relation("format", "= csv")
+matches = zenodo.query_artifacts("resource_count >= 1")
+matches = zenodo.query_artifacts("title ~ climate")
+matches = zenodo.query_artifacts("format = csv")
+matches = zenodo.query_artifacts("size (100, 900)")
 ```
 
 Supported relation operators:
 
 ```text
-=, ==, !=, >, <, >=, <=, ~, ~~
+=, ==, !=, >, <, >=, <=, ~, ~~, (min, max)
 ```
 
-The `~` and `~~` operators perform case-insensitive substring matching.
+The `~` and `~~` operators perform case-insensitive literal substring matching. Ranges are inclusive. Use single quotes for quoted relational values.
 
-### API-Backed `find_relation()`
+### API-Backed `query_artifacts()`
 
-Some `find_relation()` calls perform a new Zenodo API lookup/search and return `self.tables`.
+Dictionary queries perform remote retrieval and return one DataFrame. String queries never reload remote tables.
 
 Record ID lookup:
 
 ```python
-tables = zenodo.find_relation("16537543")
+resources = zenodo.query_artifacts({"record_id": "16537543"})
 ```
 
 DOI lookup:
 
 ```python
-tables = zenodo.find_relation("10.5281/zenodo.16537543")
+resources = zenodo.query_artifacts({"doi": "10.5281/zenodo.16537543"})
 ```
 
 Keyword search:
 
 ```python
-tables = zenodo.find_relation({"keywords": "climate", "limit": 3})
+datasets = zenodo.query_artifacts({"keywords": "climate", "limit": 3})
 ```
 
 Query string search:
 
 ```python
-tables = zenodo.find_relation({"q": "battery", "limit": 3})
+datasets = zenodo.query_artifacts({"q": "battery", "limit": 3})
 ```
 
 Multiple record IDs:
 
 ```python
-tables = zenodo.find_relation(["16537543", "16537544"])
+resources = zenodo.query_artifacts({"record_id": ["16537543", "16537545"]})
 ```
 
-> **Note:** API-backed `find_relation()` calls reload the backend tables.
+> **Note:** Repeated dictionary queries replace the corresponding cached table and preserve other cached tables.
 
 ---
 
@@ -798,15 +718,19 @@ print(f"Downloaded: {name}")
 
 ## Validate Resource URLs
 
-The backend can check whether resource URLs are accessible.
+Tier 2 queries automatically validate candidate resource URLs before returning and caching results. Missing, unavailable, or unverified URLs are excluded. Tier 1 does not validate individual URLs.
 
 ```python
-zenodo = Zenodo(
-    params={"keywords": "climate", "limit": 3},
-    verify_ssl=False
-)
-valid_list = zenodo.validate_urls()
-print(valid_list)
+resources = zenodo.query_artifacts({"record_id": "16537543"})
+print(resources[["name", "download_url", "url_valid"]])
+```
+
+Optional manual revalidation checks the cached resources again, returns a list of dictionaries and updates the cached `url_valid` column:
+
+```python
+checks = zenodo.validate_urls("resources")
+for check in checks:
+    print(check["row_num"], check["is_valid"], check["status_code"], check["error"])
 resources_df = zenodo.get_table("resources")
 print(resources_df[["name", "download_url", "url_valid"]])
 ```
@@ -815,11 +739,10 @@ The `url_valid` column is:
 
 | Value | Meaning |
 |-------|---------|
-| `True` | URL responded successfully |
-| `False` | URL did not respond successfully |
-| `None` | URL validation was not run or could not be determined |
+| `True` | URL passed validation |
+| `False` | URL failed or could not be validated on manual revalidation |
 
-> **Note:** `validate_urls()` may make extra HTTP HEAD/GET requests because it checks each resource URL.
+> **Note:** Manual revalidation makes extra HTTP HEAD/GET requests and does not remove cached rows. Filter `url_valid` before exporting if revalidation was performed. URL validation does not guarantee file integrity or successful future downloads.
 
 ---
 
@@ -831,7 +754,7 @@ The `url_valid` column is:
 datasets_df = zenodo.get_table("datasets")
 resources_df = zenodo.get_table("resources")
 datasets_df.to_csv("zenodo_datasets.csv", index=False)
-resources_df.to_csv("zenodo_resources.csv", index=False)
+resources_df.loc[resources_df["url_valid"].eq(True)].to_csv("zenodo_resources.csv", index=False)
 ```
 
 ### Export Example Output Paths
@@ -857,7 +780,7 @@ examples/backends/zenodo/
 
 ### 1. `1.load_basic.py`
 
-Initialize the Zenodo backend with a simple keyword search and inspect the returned tables.
+Initialize an empty backend, discover datasets with a Tier 1 keyword query, select a record for Tier 2, and inspect both cached tables.
 
 Demonstrates:
 
@@ -875,9 +798,9 @@ PYTHONPATH=. python examples/backends/zenodo/1.load_basic.py
 
 ---
 
-### 2. `2.lookup_record_doi.py`
+### 2. `2.record_doi_lookup.py`
 
-Load a specific Zenodo record using record ID and DOI.
+Retrieve validated resources by record ID and DOI, compare returned URLs, and query multiple record IDs.
 
 Demonstrates:
 
@@ -888,14 +811,14 @@ Demonstrates:
 Run:
 
 ```bash
-PYTHONPATH=. python examples/backends/zenodo/2.lookup_record_and_doi.py
+PYTHONPATH=. python examples/backends/zenodo/2.record_doi_lookup.py
 ```
 
 ---
 
 ### 3. `3.tables_summary.py`
 
-Explore the DSI table structure returned by the backend.
+Explicitly populate both cached tables and explore table structure, counts, summaries and schema.
 
 Demonstrates:
 
@@ -910,7 +833,7 @@ Demonstrates:
 Run:
 
 ```bash
-PYTHONPATH=. python examples/backends/zenodo/3.list_tables.py
+PYTHONPATH=. python examples/backends/zenodo/3.tables_summary.py
 ```
 
 ---
@@ -921,29 +844,27 @@ Filter already-loaded Zenodo tables and search metadata.
 
 Demonstrates:
 
-- `find_table()`
-- `find_column()`
-- `find_cell()`
-- `find()`
-- `find_relation()` with split arguments
-- `find_relation()` with one-string conditions
-- API-backed `find_relation()` lookup/search
+- Dictionary queries for remote retrieval
+- Plain string queries for local row matching
+- Relational string queries using all supported operators
+- Full-row ValueObjects with one-indexed row numbers
+- Empty results for unmatched queries
 
 Run:
 
 ```bash
-PYTHONPATH=. python examples/backends/zenodo/4.filter_and_find.py
+PYTHONPATH=. python examples/backends/zenodo/4.filter_find.py
 ```
 
 ---
 
 ### 5. `5.validate_urls_export.py`
 
-Validate resource URLs and export metadata tables.
+Retrieve datasets and automatically validated resources, optionally revalidate the cached URLs, and export both metadata tables.
 
 Demonstrates:
 
-- `validate_urls()`
+- Automatic Tier 2 validation and optional `validate_urls()` revalidation
 - Inspecting the `url_valid` column
 - Exporting `datasets` to CSV
 - Exporting `resources` to CSV
@@ -951,7 +872,7 @@ Demonstrates:
 Run:
 
 ```bash
-PYTHONPATH=. python examples/backends/zenodo/5.validate_urls_and_export.py
+PYTHONPATH=. python examples/backends/zenodo/5.validate_urls_export.py
 ```
 
 ---
@@ -963,7 +884,7 @@ From the repository root:
 ```bash
 for f in examples/backends/zenodo/*.py; do
     echo "Running $f"
-    PYTHONPATH=. python "$f"
+    PYTHONPATH=. python "$f" || break
 done
 ```
 
@@ -972,9 +893,9 @@ done
 ## Notes
 
 - The backend is **read-only**
-- `query_artifacts()` is intentionally not implemented because Zenodo is not a SQL backend
+- `query_artifacts()` accepts dictionaries for remote retrieval and strings for local queries
 - The backend is **metadata-first**
-- The backend returns exactly two tables: `datasets` and `resources`
+- The cache starts empty; dictionary queries create or replace `datasets` or `resources` independently
 - The backend does not create an errors table
 - The backend does not download files automatically
 - File metadata is stored in the `resources` table
@@ -987,19 +908,21 @@ done
 - Invalid DOI format raises `ValueError`
 - Valid but unmatched record IDs or DOIs return empty tables
 - `find_cell()` returns matching rows as `ValueObject` instances
-- API-backed `find_relation()` calls reload backend tables and return `self.tables`
+- `find_relation()` returns local matching ValueObjects; use dictionary queries for remote retrieval
+- Tier 2 automatically validates URLs and excludes unsuccessful checks
+- `num_tables()` prints and returns the cached table count
 - `get_table_names()` is not used by the examples; use `list(collection=True)` instead
 
 ---
 
 ## Troubleshooting
 
-### `ModuleNotFoundError: No module named 'dsi.backends.zenodo'`
+### Zenodo backend import error
 
 Make sure `zenodo.py` is located here:
 
 ```text
-dsi/backends/zenodo.py
+dsi/backend/webserver/zenodo.py
 ```
 
 Run examples from the repository root:
@@ -1014,110 +937,61 @@ or install the repository in editable mode:
 pip install -e .
 ```
 
-### `DSI(backend_name="Zenodo")` Is Not Supported
+### Shared DSI Wrapper Integration
 
-If you see:
-
-```text
-RuntimeError: Please check the 'backend_name' argument as it is not supported by DSI
-Eligible backend_names are: Sqlite, DuckDB, NDP, OSTI, Oceans11, RCSBPDB
-```
-
-then Zenodo has not yet been added to the DSI wrapper backend list.
-
-Use the backend directly:
+The examples use the direct backend to verify Zenodo independently of the shared DSI wrapper. If importing `dsi.dsi` fails under Python 3.11 because of the shared f-string syntax, verify the supported Python version with the core maintainers. This is separate from direct backend functionality.
 
 ```python
-from dsi.backends.zenodo import Zenodo
-zenodo = Zenodo(
-    params={"keywords": "climate", "limit": 3},
-    verify_ssl=False
-)
+from dsi.backend.webserver.zenodo import Zenodo
+zenodo = Zenodo()
+datasets = zenodo.query_artifacts({"keywords": "climate", "limit": 3})
 ```
-
-Do not use:
-
-```python
-DSI(backend_name="Zenodo", ...)
-```
-
-until `dsi.py` and `core.py` support Zenodo.
 
 ### SSL Certificate Errors
 
-Some local environments may fail SSL verification with errors similar to:
+Some local environments may fail SSL verification with errors such as:
 
 ```text
 SSLCertVerificationError: certificate verify failed
 ```
 
-For local testing only, use:
-
-```python
-Zenodo(
-    params={"keywords": "climate", "limit": 3},
-    verify_ssl=False
-)
-```
-
-> **Note:** Production environments should use proper certificate configuration instead of disabling SSL verification.
+SSL verification is enabled by default. Configure the appropriate trusted CA certificate bundle for your environment rather than disabling verification. Then initialize `Zenodo()` and retry the dictionary query.
 
 ### Empty Results
 
-If your query returns no records:
+A dictionary query can return an empty DataFrame for the selected tier. For example, a Tier 1 query with no matches caches an empty `datasets` table; it does not create `resources`.
 
 ```python
+result = zenodo.query_artifacts({"keywords": "climate", "limit": 3})
+print(result.empty)
 zenodo.list()
-```
-
-Example output:
-
-```text
-datasets: (0 rows, 23 cols)
-resources: (0 rows, 14 cols)
 ```
 
 Try:
 
 - Broadening search terms
 - Removing filters
-- Increasing `limit`
-- Checking DOI spelling
-- Checking record ID spelling
+- Checking DOI or record ID spelling
 - Testing the query directly in the Zenodo search interface
+- Checking whether selected records advertise accessible files for Tier 2
 
-### `query_artifacts()` Is Not Implemented
+### Query Input and Local Filtering
 
-`query_artifacts()` intentionally raises `NotImplementedError` for Zenodo because Zenodo is a read-only Webserver backend, not a SQL backend.
-
-```python
-try:
-    zenodo.query_artifacts("resource_count >= 0")
-except NotImplementedError as exc:
-    print(exc)
-```
-
-Use `find_relation()` for local filtering:
+`query_artifacts()` is implemented for this read-only backend. Pass a dictionary for remote retrieval or a nonempty string for cached row matching. A string query needs previously cached data to return matches.
 
 ```python
-matches = zenodo.find_relation("resource_count >= 0")
+zenodo.query_artifacts({"keywords": "climate", "limit": 3})
+matches = zenodo.query_artifacts("resource_count >= 0")
 ```
 
-### `find_relation()` Reloaded My Tables
+### Dictionary Queries Replaced My Cached Table
 
-Some `find_relation()` calls are API-backed and intentionally reload the backend tables.
-
-These include:
+Dictionary queries replace the corresponding cached table; local string queries do not make API requests or replace tables. Retain returned DataFrames in separate variables if you need to compare multiple searches.
 
 ```python
-zenodo.find_relation("16537543")
-zenodo.find_relation("10.5281/zenodo.16537543")
-zenodo.find_relation({"keywords": "climate", "limit": 3})
-zenodo.find_relation({"q": "battery", "limit": 3})
-zenodo.find_relation(["16537543", "16537544"])
+first = zenodo.query_artifacts({"keywords": "climate", "limit": 3})
+second = zenodo.query_artifacts({"keywords": "battery", "limit": 3})
 ```
-
-Run API-backed `find_relation()` calls after local filtering examples if you do not want the loaded data to change before filtering.
 
 ---
 
@@ -1128,7 +1002,7 @@ Run API-backed `find_relation()` calls after local filtering examples if you do 
 - Use direct record ID or DOI lookup when you know the exact record
 - Use `display_cols` in `display()` to focus on useful columns
 - Use pandas DataFrame filtering after retrieval for complex local analysis
-- Avoid validating many resource URLs unless needed, because URL checks require extra network requests
+- Use a small set of identifiers for Tier 2 because validation requires extra network requests; avoid unnecessary manual revalidation
 - Reuse a single backend instance for multiple local inspections instead of creating many new connections
 - Close backend instances when done
 
@@ -1137,17 +1011,15 @@ Run API-backed `find_relation()` calls after local filtering examples if you do 
 ## Minimal Complete Example
 
 ```python
-from dsi.backends.zenodo import Zenodo
-zenodo = Zenodo(
-    params={"keywords": "climate", "limit": 3},
-    verify_ssl=False
-)
+from dsi.backend.webserver.zenodo import Zenodo
+zenodo = Zenodo()
 try:
-    zenodo.list()
-    datasets = zenodo.get_table("datasets")
-    resources = zenodo.get_table("resources")
+    datasets = zenodo.query_artifacts({"keywords": "climate", "limit": 3})
     print(datasets[["dataset_id", "doi", "title", "resource_count"]])
-    print(resources[["resource_id", "name", "format", "size", "download_url"]])
+    if not datasets.empty:
+        resources = zenodo.query_artifacts({"record_id": str(datasets.iloc[0]["dataset_id"])})
+        print(resources[["resource_id", "name", "format", "size", "download_url"]])
+    zenodo.list()
 finally:
     zenodo.close()
 ```

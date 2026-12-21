@@ -1,78 +1,24 @@
+"""RCSBPDB Webserver Backend for DSI.
+
+Read-only, metadata-first access to public RCSB Protein Data Bank records.
+
+The backend opens and validates an API connection at initialization. Users then
+retrieve remote data explicitly through ``query_artifacts()``. Dictionary
+queries return exactly one pandas DataFrame and append its ordered table to the
+in-memory cache. String queries explore tables that are already cached.
 """
-RCSBPDB Webserver Backend for DSI
 
-Read-only metadata-first backend that retrieves rcsb pdb metadata
-and exposes it as in-memory DSI tables.
-
-
-Access modes
-------------
-1. Identifier-driven mode
-   - DOI input, e.g. "10.2210/pdb1cbs/pdb"
-   - PDB ID input, e.g. "1CBS"
-
-2. Query-driven mode, closer to NDP
-   - params={"keywords": "hemoglobin", "limit": 5}
-   - find_relation({"keywords": "hemoglobin", "limit": 5})
-   - find_relation("hemoglobin")
-
-DOI behavior
-------------
-RCSB-style DOI input is supported through identifiers or params.
-Only DOIs of the form 10.2210/pdbXXXX/pdb are converted directly into PDB IDs.
-General publication DOI search is not currently supported.
-
-REST flow
----------
-RCSB Search API -> PDB IDs -> RCSB Data API -> normalized DSI tables
-
-Tables
-------
-- datasets
-- resources
-- errors
-
-Tier mapping
-------------
-self.tables["datasets"] = Tier 1 datasets
-self.tables["resources"] = Tier 2 normalized resources
-self.tables["errors"] = failed/skipped lookups
-
-Current scope
--------------
-- Metadata-first
-- Read-only
-- REST APIs only
-- Exposes mmCIF download URLs
-- Does not parse raw mmCIF content yet
-
-**identifiers**
-
-- __init__()
-- _load_initial_data()
-- lookup_identifier()
-- lookup_rcsbpdb()
-- _request()
-- GET https://data.rcsb.org/rest/v1/core/entry/{pdb_id}
-
-**params**
-
-- __init__()
-- _load_from_params()
-- _search_rcsb()
-- _build_search_query()
-- _post_json()
-- POST https://search.rcsb.org/rcsbsearch/v2/query
-"""
 
 from __future__ import annotations
 
 import builtins
 import json
 import re
+import warnings
 from collections import OrderedDict
-from collections.abc import Iterable
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
+from textwrap import dedent
 from typing import Any, ClassVar
 
 import pandas as pd
@@ -81,7 +27,6 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from dsi.backend.webserver import Webserver
-
 
 
 @dataclass
@@ -115,6 +60,7 @@ class RCSBPDBResolution:
     landing_page_url: str | None = None
     query_source: str | None = None
     files: list[FileResource] = field(default_factory=list)
+    resources_loaded: bool = False
     raw_metadata: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
@@ -144,6 +90,7 @@ class RCSBPDB(Webserver):
     DOI_REGEX = re.compile(r"(10\.\d{4,9}/[-._;()/:A-Z0-9]+)", re.IGNORECASE)
     RCSBPDB_DOI_REGEX = re.compile(r"10\.2210/pdb([a-z0-9]{4})/pdb", re.IGNORECASE)
     PDB_ID_REGEX = re.compile(r"^[A-Za-z0-9]{4}$")
+    REQUEST_TIMEOUT = 60
 
     DATASET_SCHEMA: ClassVar[list[str]] = [
         "dataset_id",
@@ -196,73 +143,30 @@ class RCSBPDB(Webserver):
         "identifiers",
         "limit",
         "start",
-        "return_type",
     }
 
-    def __init__(
-        self,
-        url: str | None = None,
-        identifiers: builtins.list[str] | None = None,
-        params: dict[str, Any] | None = None,
-        **kwargs,
-    ) -> None:
-        """
-        Initialize rcsbpdb backend and optionally load data from RCSB APIs.
-        """
-        self.url = (url or self.DATA_CORE_URL).rstrip("/")
-        self.identifiers = list(dict.fromkeys(identifiers or []))
-        self.params = params or {}
+
+    def __init__(self, **kwargs) -> None:
+        """Open and validate an RCSB connection with an empty cache."""
         self.validate_error_msg = None
+        self.verify = True
+        self.session = self._create_session(retries=3)
 
-        # skip data retrieval if only checking connection to rcsbpdb
-        if kwargs.get("only_validate", False):
-            return
+        # Each cached table maps column names to lists of values.
+        self._cache: OrderedDict[str, OrderedDict[str, list[Any]]] = OrderedDict()
 
-        self.timeout = kwargs.get("timeout", 60)
-        self.verify = kwargs.get("verify_ssl", kwargs.get("verify", True))
-        self.validate_resource_urls = kwargs.get("validate_resource_urls", True)
-        self.retries = kwargs.get("retries", 3)
-        self.validate_on_init = kwargs.get("validate_on_init", True)
-        self.auto_load = kwargs.get("auto_load", True)
-        self.kwargs = kwargs
+        if not self.validate_connection():
+            self.session.close()
+            raise ConnectionError(
+                self.validate_error_msg
+                or "Validating RCSBPDB connection failed."
+            )
 
-        self.session = self._create_session(retries=self.retries)
-
-        self.tables: dict[str, list[dict[str, Any]]] = {}
-        self.schemas: dict[str, list[str]] = {
-            "datasets": self.DATASET_SCHEMA,
-            "resources": self.RESOURCE_SCHEMA,
-            "errors": self.ERROR_SCHEMA,
-        }
-
-        self.raw_results: list[RCSBPDBResolution] = []
-        self.last_search_response: dict[str, Any] | None = None
-        self._loaded = False
-
-        if self.validate_on_init and not self.validate_connection():
-            self._loaded = False
-            raise ConnectionError(self.validate_error_msg or "Validating RCSBPDB connection failed.")
-
-        if self.auto_load:
-            try:
-                if self.identifiers:
-                    self._load_initial_data()
-                elif self.params:
-                    self._load_from_params(self.params)
-                else:
-                    self.process_artifacts()
-
-                self._loaded = True
-
-            except Exception as exc:
-                self._loaded = False
-                raise RuntimeError(f"Failed to load initial rcsbpdb data: {exc}") from exc
-        else:
-            self._loaded = True
 
     # ------------------------------------------------------------------
     # HTTP/session helpers
     # ------------------------------------------------------------------
+
     def _create_session(self, retries: int) -> requests.Session:
         session = requests.Session()
         session.headers.update(
@@ -287,6 +191,7 @@ class RCSBPDB(Webserver):
         session.mount("http://", adapter)
         return session
 
+
     def validate_connection(self) -> bool:
         """
         Validate that the RCSB Data API is reachable and responsive.
@@ -301,7 +206,7 @@ class RCSBPDB(Webserver):
 
             response = self.session.get(
                 test_url,
-                timeout=self.timeout,
+                timeout=self.REQUEST_TIMEOUT,
                 verify=self.verify,
             )
             response.raise_for_status()
@@ -311,6 +216,7 @@ class RCSBPDB(Webserver):
             self.validate_error_msg = f"Unable to connect to RCSB Data API: {e}"
             return False
 
+
     def _request(self, endpoint: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """
         Generic GET helper.
@@ -318,7 +224,7 @@ class RCSBPDB(Webserver):
         response = self.session.get(
             endpoint,
             params=params,
-            timeout=self.timeout,
+            timeout=self.REQUEST_TIMEOUT,
             verify=self.verify,
         )
         response.raise_for_status()
@@ -328,6 +234,7 @@ class RCSBPDB(Webserver):
         except ValueError as exc:
             raise ValueError(f"RCSB response was not valid JSON: {endpoint}") from exc
 
+
     def _post_json(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
         """
         Generic POST helper.
@@ -335,7 +242,7 @@ class RCSBPDB(Webserver):
         response = self.session.post(
             endpoint,
             json=payload,
-            timeout=self.timeout,
+            timeout=self.REQUEST_TIMEOUT,
             verify=self.verify,
         )
         response.raise_for_status()
@@ -348,6 +255,7 @@ class RCSBPDB(Webserver):
     # ------------------------------------------------------------------
     # Identifier helpers
     # ------------------------------------------------------------------
+
     @classmethod
     def normalize_doi(cls, value: Any) -> str | None:
         if value is None:
@@ -363,6 +271,7 @@ class RCSBPDB(Webserver):
         match = cls.DOI_REGEX.search(s)
         return match.group(1).lower().rstrip(" .;,)") if match else None
 
+
     @classmethod
     def normalize_pdb_id(cls, value: Any) -> str | None:
         if value is None:
@@ -373,6 +282,7 @@ class RCSBPDB(Webserver):
             return s.upper()
 
         return None
+
 
     @classmethod
     def classify_identifier(cls, identifier: Any) -> str:
@@ -386,49 +296,16 @@ class RCSBPDB(Webserver):
 
         return "other"
 
+
     @classmethod
     def extract_pdb_id_from_doi(cls, doi: str) -> str | None:
         match = cls.RCSBPDB_DOI_REGEX.search(doi)
         return match.group(1).upper() if match else None
 
-    @staticmethod
-    def get_file_ext(name_or_url: str | None) -> str | None:
-        if not isinstance(name_or_url, str) or "." not in name_or_url:
-            return None
-
-        tail = name_or_url.split("?")[0].split("/")[-1].lower()
-        parts = tail.split(".")
-
-        if len(parts) >= 3 and parts[-1] == "gz":
-            return ".".join(parts[-2:])
-
-        return parts[-1]
-
-    @staticmethod
-    def classify_usability(exts: Iterable[str | None]) -> str:
-        """
-        Classify resource usability based on file extensions.
-        """
-        ext_set = {e.lower() for e in exts if e}
-
-        if not ext_set:
-            return "lookup_failed"
-
-        tabular = {"csv", "tsv", "xlsx", "xls", "json", "xml", "txt", "parquet"}
-        scientific = {"cif", "cif.gz", "nc", "h5", "hdf5", "cdf"}
-        archive_only = {"zip", "tar", "tar.gz", "gz"}
-
-        if ext_set & tabular:
-            return "tabular_or_easy_parse"
-        if ext_set & scientific:
-            return "scientific_structured"
-        if ext_set <= archive_only:
-            return "archive_only"
-        return "other_format"
-
     # ------------------------------------------------------------------
     # Query-driven Search API support
     # ------------------------------------------------------------------
+
     def _extract_identifiers_from_params(self, params: dict[str, Any]) -> builtins.list[str]:
         """
         Extract DOI/PDB identifiers from params and normalize aliases.
@@ -466,37 +343,143 @@ class RCSBPDB(Webserver):
 
         return list(dict.fromkeys(identifiers))
     
-    def _load_from_params(self, params: dict[str, Any]) -> None:
-        self._validate_params(params)
 
-        identifiers = self._extract_identifiers_from_params(params)
+    @staticmethod
+    def _cache_token(value: Any) -> str:
+        """Create a readable token that is safe to use in a cache-table name."""
+        token = re.sub(r"[^a-z0-9]+", "_", str(value).lower()).strip("_")
+        return token[:60] or "query"
 
-        if identifiers:
-            self.identifiers = identifiers
-            self.raw_results = [
-                self.lookup_identifier(identifier, query_source="params")
-                for identifier in self.identifiers
-            ]
-            self.process_artifacts()
-            return
 
-        pdb_ids = self._search_rcsb(params)
-        self.identifiers = pdb_ids
-        self.raw_results = [
-            self.lookup_identifier(pdb_id, query_source="params")
-            for pdb_id in self.identifiers
+    def _discovery_table_name(self, params: dict[str, Any]) -> str:
+        for key in ("keywords", "authors", "experimental_method"):
+            if params.get(key):
+                return f"pdb_datasets_{self._cache_token(params[key])}"
+        return "pdb_datasets_query"
+
+
+    def _resource_table_name(self, results: list[RCSBPDBResolution]) -> str:
+        pdb_ids = [
+            str(result.record_id).lower()
+            for result in results
+            if result.record_id
         ]
-        self.process_artifacts()
+        return f"pdb_resources_{'_'.join(pdb_ids)}" if pdb_ids else "pdb_resources_query"
+
+
+    def _query_discovery(
+        self,
+        params: dict[str, Any],
+    ) -> tuple[str, list[dict[str, Any]], list[str]]:
+        """Tier 1: return high-level metadata for matching PDB entries."""
+        pdb_ids = self._search_rcsb(params)
+        results = [
+            self.lookup_identifier(
+                pdb_id,
+                query_source="query_artifacts.discovery",
+                include_resources=False,
+            )
+            for pdb_id in pdb_ids
+        ]
+
+        extracted = self._extract_tables(results)
+        table_name = self._discovery_table_name(params)
+
+        if extracted["datasets"] or not extracted["errors"]:
+            if extracted["datasets"] and extracted["errors"]:
+                warnings.warn(
+                    "Some PDB entries could not be retrieved: "
+                    + ", ".join(str(error["identifier"]) for error in extracted["errors"])
+                    + ". Query each identifier separately to inspect its error.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            return table_name, extracted["datasets"], self.DATASET_SCHEMA
+
+        return f"{table_name}_errors", extracted["errors"], self.ERROR_SCHEMA
+
+
+    def _query_selected_entries(
+        self,
+        identifiers: list[str],
+    ) -> tuple[str, list[dict[str, Any]], list[str]]:
+        """Tier 2: return resource/file pointers for selected PDB entries."""
+        results = [
+            self.lookup_identifier(
+                identifier,
+                query_source="query_artifacts.selected_entry",
+                include_resources=True,
+            )
+            for identifier in identifiers
+        ]
+
+        extracted = self._extract_tables(results)
+        table_name = self._resource_table_name(results)
+        
+        if extracted["resources"]:
+            candidates = pd.DataFrame(
+                extracted["resources"],
+                columns=self.RESOURCE_SCHEMA,
+            )
+            candidates.attrs["table_name"] = table_name
+
+            url_checks = self.validate_urls(candidates)
+
+            # A request failure or temporary server error does not prove a
+            # URL is permanently invalid. Stop the query instead of silently
+            # returning an incomplete resource table.
+            uncertain_checks = [
+                check
+                for check in url_checks
+                if (
+                    check["error"] not in (None, "missing_url")
+                    or check["status_code"] in (401, 403, 408, 429)
+                    or (
+                        check["status_code"] is not None
+                        and check["status_code"] >= 500
+                    )
+                )
+            ]
+
+            if uncertain_checks:
+                raise ConnectionError(
+                    "Could not reliably validate one or more RCSB resource "
+                    "URLs. The resource query was not cached. "
+                    "Please retry the query."
+                )
+
+            valid_row_numbers = {
+                check["row_num"]
+                for check in url_checks
+                if check["is_valid"]
+            }
+
+            extracted["resources"] = [
+                row
+                for index, row in enumerate(extracted["resources"])
+                if index in valid_row_numbers
+            ]
+
+        if extracted["resources"] or not extracted["errors"]:
+            if extracted["resources"] and extracted["errors"]:
+                warnings.warn(
+                    "Some PDB entries could not be retrieved: "
+                    + ", ".join(str(error["identifier"]) for error in extracted["errors"])
+                    + ". Query each identifier separately to inspect its error.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            return table_name, extracted["resources"], self.RESOURCE_SCHEMA
+
+        return f"{table_name}_errors", extracted["errors"], self.ERROR_SCHEMA
+
 
     def _search_rcsb(self, params: dict[str, Any]) -> builtins.list[str]:
-        """
-        Search RCSB and return PDB IDs.
-        """
+        """Search RCSB and return PDB entry IDs."""
         self._validate_params(params)
 
         limit = int(params.get("limit", 10))
         start = int(params.get("start", 0))
-        return_type = params.get("return_type", "entry")
 
         query_node = self._build_search_query(params)
         if query_node is None:
@@ -504,7 +487,7 @@ class RCSBPDB(Webserver):
 
         payload = {
             "query": query_node,
-            "return_type": return_type,
+            "return_type": "entry",
             "request_options": {
                 "paginate": {
                     "start": start,
@@ -514,7 +497,6 @@ class RCSBPDB(Webserver):
         }
 
         data = self._post_json(self.ENDPOINTS["search"], payload)
-        self.last_search_response = data
 
         result_set = data.get("result_set", [])
         identifiers = []
@@ -524,17 +506,56 @@ class RCSBPDB(Webserver):
             if not identifier:
                 continue
 
-            identifiers.append(str(identifier).split("_")[0].split("-")[0].upper())
+            identifiers.append(
+                str(identifier).split("_")[0].split("-")[0].upper()
+            )
 
         return list(dict.fromkeys(identifiers))
 
+
     def _validate_params(self, params: dict[str, Any]) -> None:
-        unsupported = set(params.keys()) - self.SUPPORTED_PARAMS
+        """Validate RCSBPDB dictionary-query parameters."""
+        unsupported = set(params) - self.SUPPORTED_PARAMS
+
         if unsupported:
             raise ValueError(
                 f"Unsupported rcsbpdb search params: {sorted(unsupported)}. "
                 f"Supported params: {sorted(self.SUPPORTED_PARAMS)}"
             )
+
+        search_keys = {
+            "keywords",
+            "authors",
+            "experimental_method",
+        }
+
+        identifier_keys = {
+            "identifiers",
+            "pdb_id",
+            "pdbID",
+            "pdbId",
+            "PDB_ID",
+            "pdbid",
+            "PDBID",
+            "doi",
+            "DOI",
+        }
+
+        pagination_keys = {"limit", "start"}
+
+        has_search = bool(search_keys.intersection(params))
+        has_identifier = bool(identifier_keys.intersection(params))
+
+        if has_identifier and has_search:
+            raise ValueError(
+                "Identifier lookup and search filters must be separate."
+            )
+
+        if has_identifier and pagination_keys.intersection(params):
+            raise ValueError(
+                "Pagination applies only to search queries."
+            )
+
 
     def _build_search_query(self, params: dict[str, Any]) -> dict[str, Any] | None:
         nodes: list[dict[str, Any]] = []
@@ -592,11 +613,14 @@ class RCSBPDB(Webserver):
     # ------------------------------------------------------------------
     # Repository lookup and metadata retrieval
     # ------------------------------------------------------------------
+
     def lookup_identifier(
         self,
         identifier: str,
         query_source: str | None = None,
+        include_resources: bool = True,
     ) -> RCSBPDBResolution:
+        """Resolve a PDB ID or RCSB DOI to normalized entry metadata."""
         kind = self.classify_identifier(identifier)
 
         if kind == "rcsbpdb_doi":
@@ -607,6 +631,7 @@ class RCSBPDB(Webserver):
                 original_identifier=identifier,
                 doi=doi,
                 query_source=query_source or "identifier",
+                include_resources=include_resources,
             )
 
         if kind == "pdb_id":
@@ -616,6 +641,7 @@ class RCSBPDB(Webserver):
                 original_identifier=identifier,
                 doi=None,
                 query_source=query_source or "identifier",
+                include_resources=include_resources,
             )
 
         return RCSBPDBResolution(
@@ -625,66 +651,9 @@ class RCSBPDB(Webserver):
             endpoint_used=None,
             status="skipped",
             query_source=query_source,
-            notes=["Identifier did not match a rcsbpdb DOI or 4-character PDB ID."],
+            notes=["Identifier did not match an RCSBPDB DOI or 4-character PDB ID."],
         )
 
-    def _url_exists(self, url: str):
-        try:
-            response = self.session.head(
-                url,
-                allow_redirects=True,
-                timeout=self.timeout,
-                verify=self.verify,
-            )
-
-            if response.status_code == 405:
-                response = self.session.get(
-                    url,
-                    stream=True,
-                    allow_redirects=True,
-                    timeout=self.timeout,
-                    verify=self.verify,
-                )
-
-            exists = 200 <= response.status_code < 400
-            status_code = response.status_code
-            content_type = response.headers.get("content-type")
-            response.close()
-
-            return exists, status_code, content_type
-
-        except Exception:
-            return None, None, None
-
-    def _make_resource(
-        self,
-        pdb_id: str,
-        label: str,
-        url: str,
-        extension: str,
-        source: str,
-        format_hint: str,
-    ) -> FileResource | None:
-        exists = None
-        status_code = None
-        content_type = None
-
-        if self.validate_resource_urls:
-            exists, status_code, content_type = self._url_exists(url)
-
-            if exists is False:
-                return None
-
-        return FileResource(
-            label=label,
-            url=url,
-            extension=extension,
-            source=source,
-            format_hint=format_hint,
-            exists=exists,
-            status_code=status_code,
-            content_type=content_type,
-        )
 
     def _build_file_resources(self, pdb_id: str, meta: dict[str, Any]) -> builtins.list[FileResource]:
         pdb_id_upper = pdb_id.upper()
@@ -813,19 +782,18 @@ class RCSBPDB(Webserver):
         resources = []
 
         for label, url, extension, source, format_hint in candidates:
-            resource = self._make_resource(
-                pdb_id=pdb_id_upper,
-                label=label,
-                url=url,
-                extension=extension,
-                source=source,
-                format_hint=format_hint,
+            resources.append(
+                FileResource(
+                    label=label,
+                    url=url,
+                    extension=extension,
+                    source=source,
+                    format_hint=format_hint,
+                )
             )
 
-            if resource is not None:
-                resources.append(resource)
-
         return resources
+
 
     def lookup_rcsbpdb(
         self,
@@ -833,7 +801,9 @@ class RCSBPDB(Webserver):
         original_identifier: str,
         doi: str | None = None,
         query_source: str | None = None,
+        include_resources: bool = True,
     ) -> RCSBPDBResolution:
+        """Retrieve one RCSB entry and optionally build its resource pointers."""
         result = RCSBPDBResolution(
             original_identifier=original_identifier,
             normalized_identifier=doi or pdb_id or str(original_identifier),
@@ -842,6 +812,7 @@ class RCSBPDB(Webserver):
             endpoint_variables={"pdb_id": pdb_id},
             doi=doi,
             query_source=query_source,
+            resources_loaded=include_resources,
         )
 
         if not pdb_id:
@@ -849,14 +820,11 @@ class RCSBPDB(Webserver):
             return result
 
         meta_url = self.ENDPOINTS["entry"].format(pdb_id=pdb_id)
-        landing_url = self.ENDPOINTS["entry_landing"].format(pdb_id=pdb_id)
-
         result.metadata_url = meta_url
-        result.landing_page_url = landing_url
-        
+        result.landing_page_url = self.ENDPOINTS["entry_landing"].format(pdb_id=pdb_id)
+
         try:
             meta = self._request(meta_url)
-
             result.status = "ok"
             result.title = meta.get("struct", {}).get("title")
             result.record_id = pdb_id
@@ -875,7 +843,8 @@ class RCSBPDB(Webserver):
                 "full_metadata": meta,
             }
 
-            result.files = self._build_file_resources(pdb_id, meta)
+            if include_resources:
+                result.files = self._build_file_resources(pdb_id, meta)
 
             return result
 
@@ -883,26 +852,18 @@ class RCSBPDB(Webserver):
             result.status = f"http_error_{getattr(exc.response, 'status_code', 'unknown')}"
             result.notes.append("RCSB entry metadata request failed.")
             return result
-
         except requests.RequestException as exc:
             result.status = "request_failed"
-            result.notes.append(f"rcsbpdb request error: {exc!s}")
+            result.notes.append(f"RCSBPDB request error: {exc!s}")
             return result
-
         except Exception as exc:
             result.status = "parse_failed"
-            result.notes.append(f"rcsbpdb parsing error: {exc!s}")
+            result.notes.append(f"RCSBPDB parsing error: {exc!s}")
             return result
 
     # ------------------------------------------------------------------
     # Loading and normalization
     # ------------------------------------------------------------------
-    def _load_initial_data(self) -> None:
-        self.raw_results = [
-            self.lookup_identifier(identifier, query_source="identifier")
-            for identifier in self.identifiers
-        ]
-        self.process_artifacts()
 
     def _extract_tables(self, results: builtins.list[RCSBPDBResolution]) -> dict[str, builtins.list[dict[str, Any]]]:
         datasets: list[dict[str, Any]] = []
@@ -939,7 +900,9 @@ class RCSBPDB(Webserver):
                     "experimental_method": self._extract_experimental_method(res.raw_metadata),
                     "release_date": self._extract_release_date(res.raw_metadata),
                     "revision_date": self._extract_revision_date(res.raw_metadata),
-                    "resource_count": len(res.files),
+                    "resource_count": (
+                        len(res.files) if res.resources_loaded else None
+                    ),
                     "raw_metadata": self._json_or_none(res.raw_metadata),
                     "notes": " | ".join(res.notes) if res.notes else None,
                 }
@@ -960,13 +923,11 @@ class RCSBPDB(Webserver):
                 )
 
         return {
-            "datasets": self._apply_schema(datasets, self.DATASET_SCHEMA),
-            "resources": self._apply_schema(resources, self.RESOURCE_SCHEMA),
-            "errors": self._apply_schema(errors, self.ERROR_SCHEMA),
+            "datasets": datasets,
+            "resources": resources,
+            "errors": errors,
         }
 
-    def _apply_schema(self, rows: builtins.list[dict[str, Any]], schema: builtins.list[str]) -> builtins.list[dict[str, Any]]:
-        return [{column: row.get(column) for column in schema} for row in rows]
 
     def _rows_to_table(self, rows: builtins.list[dict[str, Any]], schema: builtins.list[str]):
         table = OrderedDict()
@@ -975,6 +936,7 @@ class RCSBPDB(Webserver):
             table[column] = [row.get(column) for row in rows]
 
         return table
+
 
     def _resolve_table_name(self, table_name: str | None) -> str | None:
         if table_name is None:
@@ -990,6 +952,7 @@ class RCSBPDB(Webserver):
         }
         return aliases.get(str(table_name).lower(), str(table_name))
 
+
     @staticmethod
     def _json_or_none(value):
         if value is None:
@@ -999,6 +962,7 @@ class RCSBPDB(Webserver):
             return json.dumps(value, sort_keys=True)
         except TypeError:
             return str(value)
+
 
     @staticmethod
     def _extract_experimental_method(raw_metadata: dict[str, Any]) -> str | None:
@@ -1011,15 +975,18 @@ class RCSBPDB(Webserver):
 
         return " | ".join(extracted) if extracted else None
 
+
     @staticmethod
     def _extract_release_date(raw_metadata: dict[str, Any]) -> str | None:
         accession_info = raw_metadata.get("rcsb_accession_info", {})
         return accession_info.get("initial_release_date") if isinstance(accession_info, dict) else None
 
+
     @staticmethod
     def _extract_revision_date(raw_metadata: dict[str, Any]) -> str | None:
         accession_info = raw_metadata.get("rcsb_accession_info", {})
         return accession_info.get("revision_date") if isinstance(accession_info, dict) else None
+
 
     @staticmethod
     def _extract_doi(raw_metadata: dict[str, Any]) -> str | None:
@@ -1040,6 +1007,7 @@ class RCSBPDB(Webserver):
                         return doi
 
         return None
+
 
     @staticmethod
     def _extract_description(raw_metadata: dict[str, Any]) -> str | None:
@@ -1064,64 +1032,28 @@ class RCSBPDB(Webserver):
     # ------------------------------------------------------------------
     
     def get_table(self, table_name: str, dict_return=False):
+        """Return an independent copy of a cached table.
+
+        Returns a pandas DataFrame by default or an OrderedDict
+        when dict_return=True.
+        """
         resolved = self._resolve_table_name(table_name)
 
-        if resolved not in self.schemas:
+        if resolved not in self._cache:
             raise ValueError(
-                f"Table '{table_name}' not found. Available tables: {list(self.schemas.keys())}"
+                f"Table '{table_name}' not found in the cache. "
+                f"Available tables: {list(self._cache.keys())}"
             )
 
-        table = self.tables.get(resolved, OrderedDict())
+        table = deepcopy(self._cache[resolved])
 
         if dict_return:
             return table
 
-        if not table:
-            return pd.DataFrame(columns=self.schemas.get(resolved, []))
+        df = pd.DataFrame(table)
+        df.attrs["table_name"] = resolved
 
-        return pd.DataFrame(table)
-
-    def _parse_find_query(self, query: str):
-        operators = ["~~", ">=", "<=", "!=", "==", ">", "<", "=", "~"]
-
-        for op in operators:
-            pattern = rf"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*{re.escape(op)}\s*(.+?)\s*$"
-            match = re.match(pattern, query)
-
-            if match:
-                column_name = match.group(1)
-                value = match.group(2).strip().strip("'").strip('"')
-                return column_name, op, value
-
-        return None
-
-    def _apply_pandas_filter(self, df, column, operator, value):
-        """Apply comparison filter using pandas."""
-        if operator == ">":
-            return df[df[column] > value]
-        if operator == "<":
-            return df[df[column] < value]
-        if operator == ">=":
-            return df[df[column] >= value]
-        if operator == "<=":
-            return df[df[column] <= value]
-        if operator == "==":
-            return df[df[column] == value]
-        if operator == "!=":
-            return df[df[column] != value]
-        if operator == "contains":
-            return df[
-                df[column].astype(str).str.contains(
-                    str(value),
-                    case=False,
-                    na=False,
-                )
-            ]
-        if operator == "range":
-            min_val, max_val = value
-            return df[(df[column] >= min_val) & (df[column] <= max_val)]
-
-        return pd.DataFrame()
+        return df
 
 
     def _parse_relation(self, relation):
@@ -1179,7 +1111,10 @@ class RCSBPDB(Webserver):
             value_str.startswith('"')
             and value_str.endswith('"')
         ):
+            quote = value_str[0]
             value_str = value_str[1:-1]
+            if quote == "'":
+                value_str = value_str.replace("''", "'")
 
         try:
             if "." not in value_str:
@@ -1188,63 +1123,87 @@ class RCSBPDB(Webserver):
         except ValueError:
             return value_str
 
-    def get_tables(self):
-        return self.tables
 
-    def get_schema(self, table_name: str | None = None):
-        """
-        Return SQL-style CREATE TABLE schema text.
+    def get_schema(self) -> str:
+        """Describe supported RCSBPDB queries and cached results."""
+        return dedent("""
+            RCSBPDB Webserver Query Guide
+            ============================
 
-        Parameters
-        ----------
-        table_name : str or None
-            If provided, return schema text for one table.
-            If None, return schema text for all loaded/known tables.
-        """
-        table_names = [self._resolve_table_name(table_name)] if table_name else list(self.schemas.keys())
-        schema_lines = []
+            Dictionary input: retrieve data from RCSB PDB
+            --------------------------------------------
+            The query tier is automatically determined by the input
+            parameters. Returns one pandas DataFrame and updates the
+            corresponding OrderedDict table in the cache.
+            The cached table name is available in result.attrs["table_name"].
 
-        for name in table_names:
-            if name not in self.schemas:
-                raise ValueError(
-                    f"Table '{table_name}' not found. Available tables: {list(self.schemas.keys())}"
-                )
+            Tier 1 - Dataset discovery
+            --------------------------
+            Search parameters:
+                keywords
+                authors
+                experimental_method: structure determination method,
+                    e.g., X-RAY DIFFRACTION or ELECTRON MICROSCOPY.
 
-            table = self.tables.get(name, OrderedDict())
-            cols = []
+            Pagination:
+                limit (default: 10)
+                start (default: 0)
 
-            for col_name in self.schemas[name]:
-                dtype = "TEXT"
+            Examples:
+                {"keywords": "hemoglobin", "limit": 5}
+                {"experimental_method": "X-RAY DIFFRACTION"}
 
-                values = table.get(col_name, []) if isinstance(table, dict) else []
+            Multiple search filters are combined using AND.
+            Returns entry metadata in a pdb_datasets_<query> table
+            without retrieving resource URLs.
 
-                for value in values:
-                    if value is None:
-                        continue
+            Tier 2 - Resource discovery
+            ---------------------------
+            Identifier parameters:
+                pdb_id, doi, identifiers
 
-                    if isinstance(value, bool):
-                        dtype = "BOOLEAN"
-                    elif isinstance(value, int):
-                        dtype = "INTEGER"
-                    elif isinstance(value, float):
-                        dtype = "REAL"
+            Examples:
+                {"pdb_id": "1CBS"}
+                {"doi": "10.2210/pdb4hhb/pdb"}
+                {"identifiers": ["1CBS", "10.2210/pdb4hhb/pdb"]}
 
-                    break
+            Identifiers accept single values or lists.
+            Multiple identifier keys can be combined.
+            Tier 1 and Tier 2 parameters cannot be combined.
 
-                cols.append(f"    {col_name} {dtype}")
+            Returns file metadata and validated download URLs in a
+            pdb_resources_<identifiers> table without downloading files.
 
-            create_stmt = (
-                f"CREATE TABLE {name} (\n"
-                + ",\n".join(cols)
-                + "\n);"
-            )
+            Uncertain URL validation raises a connection error.
+            Failed entry lookups return an error table when no successful
+            results exist. Mixed results return successful entries with
+            a warning.
 
-            schema_lines.append(create_stmt)
+            String input: search the in-memory cache
+            ---------------------------------------
+            Search cached data without additional API requests.
 
-        return "\n\n".join(schema_lines)
+            Examples:
+                "hemoglobin"
+                "dataset_id = 1CBS"
+                "format ~~ pdb"
 
-    def num_tables(self):
-        table_count = len(self.tables)
+            Returns complete matching rows as DSI ValueObjects with
+            one-indexed row numbers, or an empty list if no matches exist.
+
+            Relational queries on columns present in multiple cached
+            tables return an empty list, except for dataset_id and
+            raw_metadata, which use the pdb_datasets_<query> table
+            if exactly one matching dataset table exists.
+
+            Repeated dictionary queries producing the same table name
+            replace that table.
+        """).strip()
+
+
+    def num_tables(self, **kwargs):
+        """Print and return the number of cached tables."""
+        table_count = len(self._cache)
 
         if table_count != 1:
             print(f"Database now has {table_count} tables")
@@ -1252,58 +1211,121 @@ class RCSBPDB(Webserver):
             print(f"Database now has {table_count} table")
 
         return table_count
+    
+
+    def _check_resource_url(self, url: str) -> dict[str, Any]:
+        """
+        Check whether one resource URL is reachable.
+
+        Returns a dictionary with:
+        - is_valid: True when the server returns a successful response.
+        - status_code: final HTTP response code, if available.
+        - method_used: HEAD or GET_STREAM.
+        - error: request error or missing URL description, if any.
+        """
+        result = {
+            "is_valid": False,
+            "status_code": None,
+            "method_used": None,
+            "error": None,
+        }
+
+        if not isinstance(url, str) or not url.strip():
+            result["error"] = "missing_url"
+            return result
+
+        response = None
+
+        try:
+            response = self.session.head(
+                url,
+                allow_redirects=True,
+                timeout=self.REQUEST_TIMEOUT,
+                verify=self.verify,
+            )
+
+            result["status_code"] = response.status_code
+            result["method_used"] = "HEAD"
+
+            # Some servers do not support HEAD or respond differently to it.
+            # Try a streamed GET before treating the URL as unavailable.
+            if not 200 <= response.status_code < 400:
+                response.close()
+
+                response = self.session.get(
+                    url,
+                    stream=True,
+                    allow_redirects=True,
+                    timeout=self.REQUEST_TIMEOUT,
+                    verify=self.verify,
+                )
+
+                result["status_code"] = response.status_code
+                result["method_used"] = "GET_STREAM"
+
+            result["is_valid"] = 200 <= response.status_code < 400
+
+        except requests.RequestException as exc:
+            result["error"] = str(exc)
+
+        finally:
+            if response is not None:
+                response.close()
+
+        return result
 
 
-    def validate_urls(self, table_name: str = "resources", url_column: str = "download_url", **kwargs):
-        rows = self.get_table(table_name)
+    def validate_urls(
+        self,
+        table_name: str | pd.DataFrame,
+        url_column: str = "download_url",
+        **kwargs,
+    ):
+        """
+        Validate URLs in a cached table or in a candidate DataFrame.
+
+        Parameters
+        ----------
+        table_name : str or pandas.DataFrame
+            Name of an existing cached table, or a candidate DataFrame
+            that has not yet been added to the cache.
+
+        url_column : str, optional
+            Column containing the resource URLs.
+
+        Returns
+        -------
+        list[dict]
+            One validation result per row. Each result contains the row
+            index, URL, validity, HTTP status, method, and any request error.
+        """
+        if isinstance(table_name, pd.DataFrame):
+            rows = table_name
+            result_table_name = rows.attrs.get("table_name")
+        else:
+            rows = self.get_table(table_name)
+            result_table_name = table_name
+
+        if url_column not in rows.columns:
+            raise ValueError(
+                f"URL column '{url_column}' was not found in the table."
+            )
+
         results = []
 
-        for idx, row in rows.iterrows():
+        for index, row in rows.iterrows():
             url = row.get(url_column)
-            is_valid = False
-            status_code = None
-            error = None
-            method_used = None
-
-            try:
-                if not isinstance(url, str) or not url.strip():
-                    error = "missing_url"
-                else:
-                    response = self.session.head(
-                        url,
-                        allow_redirects=True,
-                        timeout=self.timeout,
-                        verify=self.verify,
-                    )
-                    status_code = response.status_code
-                    method_used = "HEAD"
-
-                    if not (200 <= status_code < 400):
-                        response = self.session.get(
-                            url,
-                            stream=True,
-                            allow_redirects=True,
-                            timeout=self.timeout,
-                            verify=self.verify,
-                        )
-                        status_code = response.status_code
-                        method_used = "GET_STREAM"
-
-                    is_valid = 200 <= status_code < 400
-                    response.close()
-
-            except Exception as exc:
-                error = str(exc)
+            check = self._check_resource_url(url)
 
             results.append(
                 {
-                    "row_num": idx,
-                    "table_name": table_name,
+                    "row_num": index,
+                    "table_name": result_table_name,
                     "url": url,
-                    "is_valid": is_valid,
-                    "status_code": status_code,
-                    "method_used": method_used,
-                    "error": error,
+                    "is_valid": check["is_valid"],
+                    "status_code": check["status_code"],
+                    "method_used": check["method_used"],
+                    "error": check["error"],
                 }
             )
 
@@ -1312,35 +1334,59 @@ class RCSBPDB(Webserver):
     # ------------------------------------------------------------------
     # Webserver abstract interface methods
     # ------------------------------------------------------------------
+
     def ingest_artifacts(self, artifacts, **kwargs) -> None:
         raise NotImplementedError("rcsbpdb backend is read-only.")
 
+
     def query_artifacts(self, query, **kwargs):
-        raise NotImplementedError("query() is not implemented for RCSBPDB because it is not a SQL backend.")
+        """Retrieve one remote table or explore data already stored in cache.
+
+        A dictionary performs a tiered RCSB API retrieval and returns exactly
+        one DataFrame. A string performs a local cache search and returns a
+        list of ValueObjects containing matching rows.
+        """
+        if not (isinstance(query, dict) or (isinstance(query, str) and query.strip())):
+            raise ValueError("Input query must be a dictionary of parameters or a nonempty string.")
+
+        if isinstance(query, str):
+            if not any(operator in query for operator in self.operators) and not re.search(r"\([^)]*\)", query):
+                return self.find_cell(query)
+
+            column_name, relation = self.check_relational_query(query)
+            return self.find_relation(column_name, relation)
+
+        if not query:
+            raise ValueError("Input query dictionary cannot be empty.")
+
+        params = dict(query)
+        self._validate_params(params)
+        identifiers = self._extract_identifiers_from_params(params)
+
+        if identifiers:
+            table_name, rows, schema = self._query_selected_entries(identifiers)
+        else:
+            table_name, rows, schema = self._query_discovery(params)
+
+        # Store this query result as a column-oriented ordered table.
+        table = self._rows_to_table(rows or [], schema)
+        self._cache[table_name] = table
+
+        # Return the user-facing result as one DataFrame.
+        dataframe = pd.DataFrame(table)
+        dataframe.attrs["table_name"] = table_name
+
+        return dataframe
 
 
-    def process_artifacts(self, **kwargs):
-        extracted = self._extract_tables(self.raw_results)
-        self.tables = OrderedDict()
-
-        for table_name, rows in extracted.items():
-            schema = self.schemas[table_name]
-            table = self._rows_to_table(rows, schema)
-
-            self.tables[table_name] = table
-            self.schemas[table_name] = schema
-
-        self._loaded = True
-        return self.tables
+    def process_artifacts(self):
+        """Return an independent copy of all cached tables."""
+        return deepcopy(self._cache)
 
 
-    ## DEPRECATING SOON
+    # DEPRECATING SOON
     def find(self, query_object, **kwargs):
-        """
-        Searches for all instances of query_object across all loaded tables.
-
-        Searches at the table, column, and cell levels.
-        """
+        """Search table names, column names, and matching rows."""
         query_str = str(query_object).lower()
 
         return (
@@ -1349,14 +1395,15 @@ class RCSBPDB(Webserver):
             + self.find_cell(query_object)
         )
 
-    ## DEPRECATING SOON
+
+    # DEPRECATING SOON
     def find_table(self, query_object, **kwargs):
         if not isinstance(query_object, str):
             raise TypeError("find_table() ERROR: query_object must be a string")
 
         matches = []
 
-        for table_name, table_data in self.tables.items():
+        for table_name, table_data in self._cache.items():
             if query_object in table_name.lower():
                 val = self.ValueObject()
                 val.t_name = table_name
@@ -1368,14 +1415,15 @@ class RCSBPDB(Webserver):
 
         return matches
 
-    ## DEPRECATING SOON
+
+    # DEPRECATING SOON
     def find_column(self, query_object, **kwargs):
         if not isinstance(query_object, str):
             raise TypeError("find_column() ERROR: query_object must be a string")
 
         matches = []
 
-        for table_name, table_data in self.tables.items():
+        for table_name, table_data in self._cache.items():
             for col_name, col_data in table_data.items():
                 if query_object in col_name.lower():
                     val = self.ValueObject()
@@ -1388,226 +1436,197 @@ class RCSBPDB(Webserver):
 
         return matches
 
-    def find_cell(self, query_object, row=True, **kwargs):
-        """
-        Finds all cells that match the given query_object.
 
-        Parameters
-        ----------
-        query_object : Any
-            Value to search for.
-        row : bool, optional
-            If True, return full matching rows.
-            If False, return individual matching cells.
+    def find_cell(self, query_object, **kwargs):
+        """Search all cached columns using string comparisons.
 
-        Matching behavior:
-        - Exact match for all data types
-        - Case-insensitive partial match for strings
-        - String representation match for complex objects
+        Returns complete matching rows as DSI ValueObjects with
+        one-indexed row numbers. Each matching row is returned once.
+
+        Comparisons are case-insensitive and include string
+        representations of non-string cell values.
         """
+        if not isinstance(query_object, str):
+            return []
+
+        if not query_object.strip():
+            return []
+
         matches = []
-        seen_rows = set()
+        query_lower = query_object.lower()
 
-        is_str_query = isinstance(query_object, str)
-        query_lower = query_object.lower() if is_str_query else None
+        for table_name, table_data in self._cache.items():
+            dataframe = pd.DataFrame(table_data)
 
-        for table_name, table_data in self.tables.items():
-            if not table_data:
+            if dataframe.empty:
                 continue
 
-            cols = list(table_data.keys())
-            df = pd.DataFrame(table_data)
+            string_dataframe = dataframe.astype(str)
 
-            if df.empty:
-                continue
+            matching_rows = (
+                string_dataframe.apply(
+                    lambda column: column.str.lower().str.contains(
+                        query_lower,
+                        regex=False,
+                        na=False,
+                    )
+                )
+                & dataframe.notna()
+            ).any(axis=1)
 
-            for row_idx, row_data in df.iterrows():
-                row_matched = False
+            for row_index, row_data in dataframe.loc[
+                matching_rows
+            ].iterrows():
+                value_object = self.ValueObject()
+                value_object.t_name = table_name
+                value_object.c_name = list(dataframe.columns)
+                value_object.row_num = int(row_index) + 1
+                value_object.value = row_data.tolist()
+                value_object.type = "row"
 
-                for col in cols:
-                    cell = row_data[col]
-                    match = False
+                matches.append(value_object)
 
-                    if (
-                        (pd.isna(cell) and pd.isna(query_object))
-                        or query_object == cell
-                        or (
-                            is_str_query
-                            and isinstance(cell, str)
-                            and query_lower in cell.lower()
-                        )
-                    ):
-                        match = True
-                    elif is_str_query and isinstance(cell, (dict, list, tuple)):
-                        cell_str = str(cell).lower()
-
-                        if query_lower in cell_str:
-                            match = True
-
-                    if not match:
-                        continue
-
-                    if row:
-                        row_matched = True
-                        break
-
-                    val = self.ValueObject()
-                    val.t_name = table_name
-                    val.c_name = [col]
-                    val.row_num = int(row_idx)
-                    val.value = cell
-                    val.type = "cell"
-                    matches.append(val)
-
-                if row and row_matched:
-                    key = (table_name, int(row_idx))
-
-                    if key in seen_rows:
-                        continue
-
-                    seen_rows.add(key)
-
-                    val = self.ValueObject()
-                    val.t_name = table_name
-                    val.c_name = cols
-                    val.row_num = int(row_idx)
-                    val.value = row_data.to_dict()
-                    val.type = "row"
-                    matches.append(val)
+        if not matches:
+            print(f"WARNING: {query_object} is not a value in this cache")
 
         return matches
 
-    def find_relation(self, query, relation=None, **kwargs):
+
+    def find_relation(self, column_name, relation, **kwargs):
+        """Filter one cached table and return matching DSI ValueObjects.
+
+        If dataset_id or raw_metadata occurs in multiple cached
+        tables, a unique dataset table is preferred.
+
+        Other ambiguous columns produce a warning and return
+        an empty list.
+
+        Supported operators:
+
+            >, <, >=, <=
+                Numeric comparisons.
+
+            =, ==
+                Equality.
+
+            !=
+                Inequality.
+
+            ~, ~~
+                Case-insensitive literal contains.
+
+            (min, max)
+                Inclusive numeric range.
+
+        Row numbers in returned ValueObjects are one-indexed.
         """
-        Supports both NDP-style condition queries and RCSBPDB API-backed lookup/search.
+        if not isinstance(column_name, str) or not isinstance(relation, str):
+            raise TypeError("find_relation() expects a string column name and relation.")
 
-        Examples:
-            find_relation("resource_count", "> 8")
-            find_relation("dataset_id", "= 1CBS")
-            find_relation("title", "~~ structure")
-            find_relation("resource_count > 8")
-            find_relation("1CBS")
-            find_relation("10.2210/pdb1cbs/pdb")
-            find_relation("hemoglobin", limit=2)
-            find_relation({"keywords": "hemoglobin", "limit": 2})
-            find_relation(["1CBS", "4HHB"])
-        """
-        if query is None:
-            return self.tables
+        column_name = column_name.strip()
 
-        try:
-            # find_relation("dataset_id", "= 1CBS")
-            if relation is not None:
-                operator, value = self._parse_relation(relation)
-                matches = []
+        if not column_name:
+            raise ValueError("Column name cannot be empty.")
 
-                for table_name in self.list(collection=True):
-                    df = self.get_table(table_name, dict_return=False)
+        operator, value = self._parse_relation(relation)
 
-                    if df.empty or query not in df.columns:
-                        continue
+        matching_tables = [
+            table_name
+            for table_name, table_data in self._cache.items()
+            if column_name in table_data
+        ]
 
-                    if operator in {">", "<", ">=", "<=", "range"}:
-                        df[query] = pd.to_numeric(df[query], errors="coerce")
-                        df = df.dropna(subset=[query])
+        if not matching_tables:
+            print(f"WARNING: '{column_name}' is not a column in this cache. First run a dict query")
+            return []
 
-                    filtered = self._apply_pandas_filter(df, query, operator, value)
+        if (len(matching_tables) > 1 and column_name in {"dataset_id", "raw_metadata"}):
+            dataset_tables = [
+                table_name
+                for table_name in matching_tables
+                if table_name.startswith("pdb_datasets_")
+                and not table_name.endswith("_errors")
+            ]
 
-                    for idx, row in filtered.iterrows():
-                        vo = self.ValueObject()
-                        vo.t_name = table_name
-                        vo.c_name = list(df.columns)
-                        vo.row_num = int(idx) + 1
-                        vo.value = row.tolist()
-                        vo.type = "relation"
-                        matches.append(vo)
+            if len(dataset_tables) == 1:
+                matching_tables = dataset_tables
 
-                return matches
+        if len(matching_tables) > 1:
+            print(
+                f"WARNING: Column '{column_name}' exists in "
+                f"multiple tables: {', '.join(matching_tables)}. "
+                "Relational queries require a single matching table."
+            )
+            return []
 
-            # One-string condition:
-            # find_relation("dataset_id = 1CBS")
-            if isinstance(query, str):
-                parsed = self._parse_find_query(query)
+        table_name = matching_tables[0]
 
-                if parsed is not None:
-                    column_name, op, target_value = parsed
-                    operator, value = self._parse_relation(f"{op} {target_value}")
-                    matches = []
+        dataframe = self.get_table(table_name, dict_return=False)
 
-                    for table_name in self.list(collection=True):
-                        df = self.get_table(table_name, dict_return=False)
+        # Exclude missing values before relational comparisons.
+        filter_data = dataframe.dropna(subset=[column_name]).copy()
 
-                        if df.empty or column_name not in df.columns:
-                            continue
+        if operator in {">", "<", ">=", "<=", "range"}:
+            filter_data[column_name] = pd.to_numeric(filter_data[column_name], errors="coerce")
+            filter_data = filter_data.dropna(subset=[column_name])
 
-                        if operator in {">", "<", ">=", "<=", "range"}:
-                            df[column_name] = pd.to_numeric(
-                                df[column_name],
-                                errors="coerce",
-                            )
-                            df = df.dropna(subset=[column_name])
+        elif operator not in {"==", "!=", "contains"}:
+            raise ValueError(f"Unsupported relation operator: {operator}")
 
-                        filtered = self._apply_pandas_filter(
-                            df,
-                            column_name,
-                            operator,
-                            value,
-                        )
+        column = filter_data[column_name]
 
-                        for idx, row in filtered.iterrows():
-                            vo = self.ValueObject()
-                            vo.t_name = table_name
-                            vo.c_name = list(df.columns)
-                            vo.row_num = int(idx) + 1
-                            vo.value = row.tolist()
-                            vo.type = "relation"
-                            matches.append(vo)
+        if operator == ">":
+            filtered = filter_data[column > value]
+        elif operator == "<":
+            filtered = filter_data[column < value]
+        elif operator == ">=":
+            filtered = filter_data[column >= value]
+        elif operator == "<=":
+            filtered = filter_data[column <= value]
+        elif operator == "==":
+            filtered = filter_data[column == value]
+        elif operator == "!=":
+            filtered = filter_data[column != value]
+        elif operator == "contains":
+            filtered = filter_data[
+                column.astype(str).str.contains(
+                    str(value),
+                    case=False,
+                    na=False,
+                    regex=False,
+                )
+            ]
 
-                    return matches
+        elif operator == "range":
+            minimum, maximum = value
 
-            # API-backed query path:
-            # find_relation({"keywords": "hemoglobin", "limit": 2})
-            if isinstance(query, dict):
-                self.params = query
-                self._load_from_params(query)
-                self._loaded = True
-                return self.tables
+            filtered = filter_data[(column >= minimum) & (column <= maximum)]
 
-            # API-backed list path:
-            # find_relation(["1CBS", "4HHB"])
-            if isinstance(query, list):
-                self.identifiers = query
-                self._load_initial_data()
-                self._loaded = True
-                return self.tables
+        matches = []
 
-            # API-backed string path:
-            # find_relation("1CBS")
-            # find_relation("10.2210/pdb1cbs/pdb")
-            # find_relation("hemoglobin", limit=2)
-            if isinstance(query, str):
-                kind = self.classify_identifier(query)
+        for index in filtered.index:
+            row = dataframe.loc[index]
 
-                if kind in {"rcsbpdb_doi", "pdb_id"}:
-                    self.identifiers = [query]
-                    self._load_initial_data()
-                else:
-                    query_params = {"keywords": query}
-                    query_params.update(kwargs)
-                    self.params = query_params
-                    self._load_from_params(self.params)
+            value_object = self.ValueObject()
+            value_object.t_name = table_name
+            value_object.c_name = list(dataframe.columns)
+            value_object.row_num = int(index) + 1
+            value_object.value = row.tolist()
+            value_object.type = "relation"
 
-                self._loaded = True
-                return self.tables
+            matches.append(value_object)
 
-        except Exception:
-            self._loaded = False
-            raise
+        if not matches:
+            print(f"WARNING: Could not find any rows where {column_name} {relation} in this cache.")
 
-        raise TypeError("find_relation() expects None, str, list, or dict.")
-    
+        return matches
+
+
     def list(self, collection=False, **kwargs):
-        table_names = list(self.tables.keys())
+        table_names = list(self._cache.keys())
+
+        if not table_names:
+            return []
 
         if collection:
             return table_names
@@ -1617,7 +1636,9 @@ class RCSBPDB(Webserver):
             print(f"\nTable: {table_name}")
             print(f"  - num of columns: {df.shape[1]}")
             print(f"  - num of rows: {df.shape[0]}")
+
         print()
+
 
     def display(self, table_name, num_rows=25, display_cols=None, **kwargs):
         """
@@ -1634,32 +1655,29 @@ class RCSBPDB(Webserver):
         """
         resolved = self._resolve_table_name(table_name)
 
-        if resolved not in self.schemas:
-            raise ValueError(
-                f"display() could not find table '{table_name}'. "
-                f"Available tables: {self.list(True)}"
-            )
+        if resolved not in self._cache:
+            raise ValueError(f"display() could not find table '{table_name}'")
 
         df = self.get_table(resolved)
 
         if df.empty:
             raise ValueError(f"Table '{resolved}' is empty.")
 
+        max_rows = len(df)
+
         if display_cols is not None:
             missing_cols = [col for col in display_cols if col not in df.columns]
 
             if missing_cols:
-                raise ValueError(
-                    f"display() could not find column(s) {missing_cols} "
-                    f"in table '{resolved}'. Available columns: {list(df.columns)}"
-                )
+                raise ValueError(f"display() could not find column(s) {missing_cols} in table '{resolved}'")
 
             df = df[display_cols]
 
         if num_rows:
             df = df.head(num_rows)
 
-        return df
+        df.attrs["max_rows"] = max_rows
+        return df.astype(object).where(df.notna(), None)
 
 
     def summary(self, table_name=None, *args, **kwargs):
@@ -1718,7 +1736,7 @@ class RCSBPDB(Webserver):
                     row["min"] = numeric_series.min()
                     row["max"] = numeric_series.max()
                     row["avg"] = numeric_series.mean()
-                    row["std_dev"] = numeric_series.std()
+                    row["std_dev"] = numeric_series.std(ddof=0)
 
                 elif (
                     not non_null.empty
@@ -1737,15 +1755,7 @@ class RCSBPDB(Webserver):
 
             return pd.DataFrame(
                 rows,
-                columns=[
-                    "column",
-                    "type",
-                    "unique",
-                    "min",
-                    "max",
-                    "avg",
-                    "std_dev",
-                ],
+                columns=["column", "type", "unique", "min", "max", "avg", "std_dev"],
             )
 
         if table_name is not None:
@@ -1762,23 +1772,18 @@ class RCSBPDB(Webserver):
 
         return [table_names] + summary_tables
 
+
     def close(self):
-        """
-        Resets backend state, clears loaded rcsbpdb data, and releases HTTP resources.
-        """
+        """Release HTTP resources and clear the ordered in-memory cache."""
         if hasattr(self, "session"):
             self.session.close()
 
-        self.tables = {}
-        self.raw_results = []
-        self.last_search_response = None
-        self.identifiers = []
-        self.params = {}
-        self._loaded = False
+        self._cache = OrderedDict()
+
 
     def __enter__(self):
         return self
 
+
     def __exit__(self, exc_type, exc_value, traceback):
         self.close()
-        

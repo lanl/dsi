@@ -1,29 +1,20 @@
 """
-Example 4: Local filtering and find methods.
+Example 4: Remote queries and local filtering with Zenodo.
 
-This example demonstrates local table filtering after Zenodo data is loaded.
+This example demonstrates:
 
-Covered methods:
+- Dictionary queries for remote API retrieval.
+- Plain string queries for local row matching.
+- Relational string queries for cached data filtering.
+- Equality, inequality, numeric comparisons,
+  contains matching, and inclusive ranges.
+- ValueObject results with one-indexed row numbers.
 
-- find_table()
-- find_column()
-- find_cell(), which returns matching rows as ValueObjects
-- find()
-- find_relation() with split arguments with pandas-style filters
-- find_relation() with one-string conditions
-- find_relation() with API-backed lookup/search
-
-Note:
-query_artifacts() is not implemented on the Zenodo backend.
+String queries search the existing cache and do not
+make additional Zenodo API requests.
 """
 
-import warnings
-
-from urllib3.exceptions import InsecureRequestWarning
-
 from dsi.backend.webserver.zenodo import Zenodo
-
-warnings.simplefilter("ignore", InsecureRequestWarning)
 
 
 def section(title):
@@ -32,89 +23,136 @@ def section(title):
     print("=" * 80)
 
 
-def show_value_objects(values, limit=5):
-    if not values:
+def show_value_objects(matches, limit=5):
+    if not matches:
         print("No matches.")
         return
 
-    for value in values[:limit]:
-        if hasattr(value, "to_dict"):
-            print(value.to_dict())
-        else:
-            print(value)
+    print("Number of matching rows:", len(matches))
 
-    if len(values) > limit:
-        print(f"... showing {limit} of {len(values)} matches")
+    for match in matches[:limit]:
+        print("\nTable:", match.t_name)
+        print("Row number:", match.row_num)
+        print("Match type:", match.type)
 
+        row = dict(zip(match.c_name, match.value))
 
-def show_tables_result(tables):
-    print("Returned object type:", type(tables))
-    if isinstance(tables, dict):
-        print("Table names:", list(tables.keys()))
+        for column, value in row.items():
+            if column != "raw_metadata":
+                print(f"  {column}: {value}")
+
+    if len(matches) > limit:
+        print(
+            f"\nShowing {limit} of {len(matches)} matches."
+        )
 
 
 def main():
-    zenodo = Zenodo(
-        params={
-            "keywords": "climate",
-            "limit": 5,
-        },
-        verify_ssl=False,
-    )
+    zenodo = Zenodo()
 
     try:
-        section("Loaded tables")
+        section("Tier 1: Discover datasets")
+
+        datasets = zenodo.query_artifacts({
+            "keywords": "climate",
+            "limit": 5,
+        })
+
+        print(
+            datasets[
+                ["dataset_id", "title", "resource_count"]
+            ].head()
+        )
+
+        section("Tier 2: Retrieve resources")
+
+        resources = zenodo.query_artifacts({
+            "record_id": "16537543",
+        })
+
+        print(
+            resources[
+                ["dataset_id", "name", "format", "size"]
+            ].head()
+        )
+
+        section("Available cached tables")
         zenodo.list()
 
-        section("Find table containing 'data'")
-        show_value_objects(zenodo.find_table("data"))
+        section("Plain string: Find rows containing climate")
 
-        section("Find columns containing 'doi'")
-        show_value_objects(zenodo.find_column("doi"))
+        matches = zenodo.query_artifacts("climate")
+        show_value_objects(matches)
 
-        section("Find rows with cells containing 'Zenodo'")
-        show_value_objects(zenodo.find_cell("Zenodo"))
+        section("Plain string: Find rows containing 16537543")
 
-        section("Find all matches for 'doi'")
-        show_value_objects(zenodo.find("doi"))
+        matches = zenodo.query_artifacts("16537543")
+        show_value_objects(matches)
 
-        section("find_relation split args: datasets resource_count >= 0")
-        relation_matches = zenodo.find_relation("resource_count", ">= 0")
-        show_value_objects(relation_matches)
+        section("Equality: Resource format = pdf")
 
-        section("find_relation split args: resources size >= 0")
-        relation_matches = zenodo.find_relation("size", ">= 0")
-        show_value_objects(relation_matches)
+        matches = zenodo.query_artifacts("format = pdf")
+        show_value_objects(matches)
 
-        section("find_relation split args: title contains climate")
-        relation_matches = zenodo.find_relation("title", "~ climate")
-        show_value_objects(relation_matches)
+        section("Equality: Resource format == pdf")
 
-        section("find_relation one-string: resource_count >= 0")
-        relation_matches = zenodo.find_relation("resource_count >= 0")
-        show_value_objects(relation_matches)
+        matches = zenodo.query_artifacts("format == pdf")
+        show_value_objects(matches)
 
-        section("find_relation one-string: size >= 0")
-        relation_matches = zenodo.find_relation("size >= 0")
-        show_value_objects(relation_matches)
+        section("Inequality: Resource format != csv")
 
-        section("find_relation one-string: title contains climate")
-        relation_matches = zenodo.find_relation("title ~ climate")
-        show_value_objects(relation_matches)
+        matches = zenodo.query_artifacts("format != csv")
+        show_value_objects(matches)
 
-        section("API-backed find_relation: record_id lookup")
-        tables = zenodo.find_relation("record_id = 16537543")
-        show_tables_result(tables)
-        zenodo.list()
+        section("Numeric comparison: Resource count > 0")
 
-        section("API-backed find_relation: DOI lookup")
-        tables = zenodo.find_relation("doi = 10.5281/zenodo.16537543")
-        show_tables_result(tables)
-        zenodo.list()
+        matches = zenodo.query_artifacts("resource_count > 0")
+        show_value_objects(matches)
 
-        section("API-backed find_relation: keyword search")
-        tables = zenodo.find_relation("keywords ~ climate", limit=3)
-        show_tables_result(tables)
+        section("Numeric comparison: Resource count >= 1")
+
+        matches = zenodo.query_artifacts("resource_count >= 1")
+        show_value_objects(matches)
+
+        section("Numeric comparison: Resource count < 10")
+
+        matches = zenodo.query_artifacts("resource_count < 10")
+        show_value_objects(matches)
+
+        section("Numeric comparison: Resource count <= 5")
+
+        matches = zenodo.query_artifacts("resource_count <= 5")
+        show_value_objects(matches)
+
+        section("Contains: Dataset title ~ climate")
+
+        matches = zenodo.query_artifacts("title ~ climate")
+        show_value_objects(matches)
+
+        section("Contains: Dataset title ~~ climate")
+
+        matches = zenodo.query_artifacts("title ~~ climate")
+        show_value_objects(matches)
+
+        section("Inclusive range: Resource count between 1 and 5")
+
+        matches = zenodo.query_artifacts("resource_count (1, 5)")
+        show_value_objects(matches)
+
+        section("Numeric filtering: Resource size >= 1000")
+
+        matches = zenodo.query_artifacts("size >= 1000")
+        show_value_objects(matches)
+
+        section("Search for a nonexistent value")
+
+        matches = zenodo.query_artifacts(
+            "THIS_VALUE_SHOULD_NOT_EXIST"
+        )
+
+        show_value_objects(matches)
+
+        section("Final cached tables")
         zenodo.list()
 
     finally:

@@ -428,7 +428,7 @@ class Sync:
         with open(os.devnull, 'w') as fnull, redirect_stdout(fnull):
             filesystem_df = self.t.get_table("filesystem")
         if filesystem_df.empty:
-            print(" filesystem table not found. Must run Index first.")
+            print(" filesystem table empty. Must first run index()")
             print(" Data copy failed.")
             return
 
@@ -1232,8 +1232,7 @@ class HPSSSync:
             raise
 
         # See if filesystem exists
-        fs_t = t.get_table("filesystem_hpss")
-        if fs_t.empty:
+        if "filesystem_hpss" not in t.list(True):
             if isVerbose:
                 print("Creating new hpss Filesystem table")
             # Create new filesystem collection with origin and remote locations
@@ -1283,8 +1282,7 @@ class HPSSSync:
             raise
 
         # See if filesystem exists
-        fs_t = t.get_table("filesystem_hpss")
-        if fs_t.empty:
+        if "filesystem_hpss" not in t.list(True):
             print( " Filesystem table not found. Try running Index first.")
             print( " Data copy failed. ")
             t.close()

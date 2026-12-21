@@ -412,7 +412,10 @@ class Sqlite(Filesystem):
             - If `dict_return` is False: returns a DataFrame
             - If `dict_return` is True: returns an OrderedDict
         """
-        return self.query_artifacts(query=f'SELECT * FROM {self._sql_table_name(table_name)}', dict_return=dict_return)
+        sql_name = self._sql_table_name(table_name)
+        if not self.cur.execute(f"PRAGMA table_info({sql_name})").fetchall():
+            raise ValueError(f"'{table_name}' does not exist in this database")
+        return self.query_artifacts(query=f'SELECT * FROM {sql_name}', dict_return=dict_return)
 
 
 
@@ -765,7 +768,7 @@ class Sqlite(Filesystem):
 
         if not output_data and len(all_tables) == 1:
             val = f' {old_col_name} {old_relation} '
-            print(f"WARNING: Could not find any rows where  {original_query if original_query is not None else val}  in this database.")
+            print(f"WARNING: Could not find any rows where {original_query if original_query is not None else val} in this database.")
         if len(all_tables) > 1:
             print(f"WARNING: '{old_col_name}' appeared in more than one table. Can only do a relational query on one table")
             print("Use `dsi.query('SQL QUERY')` to retrieve the matching rows for a specific table")
@@ -859,6 +862,8 @@ class Sqlite(Filesystem):
                 df = pd.read_sql_query(f"SELECT {sql_list} FROM {table_name} LIMIT {num_rows};", self.con)
             except Exception:
                 raise sqlite3.Error("'display_cols' was incorrect. It must be a list of column names in the table")
+        if df.empty:
+            raise ValueError(f"Table '{table_name}' is empty.")
         df.attrs["max_rows"] = self.cur.execute(f"SELECT COUNT(*) FROM {table_name};").fetchone()[0]
         df = df.astype(object).where(df.notna(), None)
         return df

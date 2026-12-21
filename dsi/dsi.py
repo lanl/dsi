@@ -615,16 +615,12 @@ class DSI:
             raise RuntimeError(f"get_table() ERROR: {backend_name} is a read-only backend. Data cannot be updated.")
 
         try:
-            f = io.StringIO()
-            with redirect_stdout(f):
-                df = self.t.get_table(table_name)
-            output = f.getvalue()
+            df = self.t.get_table(table_name)
         except Exception as e:
             self.t._prefix_error(e, 'get_table() ERROR')
             raise
 
         if df.empty:
-            logger.log(logging.INFO, output) if self.silence_messages else print(output.rstrip("\n"))
             return df
         if not collection:
             print(f"Printing all data from the table: {table_name}")

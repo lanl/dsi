@@ -1,89 +1,99 @@
 """
-Example 2: Lookup Zenodo records by record ID and DOI.
+Example 2: Retrieve Zenodo resources by record ID and DOI.
 
-This example shows two precise lookup modes:
+This example demonstrates:
 
-- record_id lookup
-- DOI lookup
+- Tier 2 resource retrieval using a record ID.
+- Tier 2 resource retrieval using a DOI.
+- Retrieval using multiple record IDs.
+- Automatic resource URL validation.
 
-Both should return the same Zenodo record when the DOI corresponds
-to the provided record ID.
+Each dictionary query returns one pandas DataFrame
+and updates the corresponding cached table.
 """
-
-import warnings
-
-from urllib3.exceptions import InsecureRequestWarning
 
 from dsi.backend.webserver.zenodo import Zenodo
 
-warnings.simplefilter("ignore", InsecureRequestWarning)
 
-
-def show_backend_result(title, backend):
+def show_resources(title, resources):
     print("\n" + "=" * 80)
     print(title)
     print("=" * 80)
 
-    print("\nTable names:")
-    print(backend.list(collection=True))
-
-    print("\nTables:")
-    backend.list()
-
-    datasets = backend.get_table("datasets")
-    resources = backend.get_table("resources")
-
-    print("\nDatasets:")
-    if datasets.empty:
-        print("No datasets found.")
-    else:
-        display_cols = [
-            "dataset_id",
-            "doi",
-            "title",
-            "resource_count",
-        ]
-        print(datasets[display_cols].head())
-
-    print("\nResources:")
     if resources.empty:
-        print("No resources found.")
-    else:
-        display_cols = [
-            "resource_id",
-            "dataset_id",
-            "name",
-            "format",
-            "size",
-            "download_url",
-        ]
-        print(resources[display_cols].head())
+        print("No valid resources found.")
+        return
+
+    display_cols = [
+        "resource_id",
+        "dataset_id",
+        "name",
+        "format",
+        "size",
+        "download_url",
+        "url_valid",
+    ]
+
+    print(resources[display_cols].to_string(index=False))
+
+    print("\nNumber of resources:", len(resources))
+    print("Table name:", resources.attrs.get("table_name"))
 
 
 def main():
-    record_backend = Zenodo(
-        params={
-            "record_id": "16537543",
-        },
-        verify_ssl=False,
-    )
+    zenodo = Zenodo()
 
     try:
-        show_backend_result("Record ID lookup", record_backend)
-    finally:
-        record_backend.close()
+        record_id = "16537543"
+        doi = "10.5281/zenodo.16537543"
 
-    doi_backend = Zenodo(
-        params={
-            "doi": "10.5281/zenodo.16537543",
-        },
-        verify_ssl=False,
-    )
+        record_resources = zenodo.query_artifacts({
+            "record_id": record_id,
+        })
 
-    try:
-        show_backend_result("DOI lookup", doi_backend)
+        show_resources(
+            "Resources retrieved using record ID",
+            record_resources,
+        )
+
+        doi_resources = zenodo.query_artifacts({
+            "doi": doi,
+        })
+
+        show_resources(
+            "Resources retrieved using DOI",
+            doi_resources,
+        )
+
+        print("\nCompare record ID and DOI results:")
+
+        if not record_resources.empty and not doi_resources.empty:
+            record_urls = set(record_resources["download_url"])
+            doi_urls = set(doi_resources["download_url"])
+
+            print("Record ID resource URLs:", len(record_urls))
+            print("DOI resource URLs:", len(doi_urls))
+            print("Matching URLs:", record_urls == doi_urls)
+        else:
+            print("Comparison unavailable because a result is empty.")
+
+        multiple_resources = zenodo.query_artifacts({
+            "record_id": ["16537543", "16537545"],
+        })
+
+        show_resources(
+            "Resources retrieved using multiple record IDs",
+            multiple_resources,
+        )
+
+        print("\nCached tables:")
+        zenodo.list()
+
+        print("\nNumber of cached tables:")
+        zenodo.num_tables()
+
     finally:
-        doi_backend.close()
+        zenodo.close()
 
 
 if __name__ == "__main__":
