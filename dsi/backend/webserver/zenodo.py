@@ -350,7 +350,10 @@ class Zenodo(Webserver):
                 access_right: access level, e.g., open, restricted, closed.
 
             Pagination and sorting:
-                limit, size, page, sort (default limit: 25)
+                limit
+                size
+                page
+                sort (default limit: 25)
 
             Examples:
                 {"keywords": "climate", "limit": 5}
@@ -366,7 +369,8 @@ class Zenodo(Webserver):
             Tier 2 - Resource discovery
             ---------------------------
             Identifier parameters:
-                record_id, doi
+                record_id
+                doi
 
             Examples:
                 {"record_id": "16537543"}
@@ -679,6 +683,9 @@ class Zenodo(Webserver):
         """Return a preview of a cached table."""
         df = self.get_table(table_name)
         max_rows = len(df)
+
+        if df.empty:
+            raise ValueError(f"Table '{table_name}' is empty.")
 
         if display_cols is not None:
             missing = set(display_cols) - set(df.columns)
@@ -1518,9 +1525,7 @@ class Zenodo(Webserver):
             return table_name
 
         available = ", ".join(self._cache.keys())
-        raise ValueError(
-            f"Table '{table_name}' not found. Available tables: {available}"
-        )
+        raise ValueError(f"Table '{table_name}' not found. Available tables: {available}")
 
 
     @staticmethod

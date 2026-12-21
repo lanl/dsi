@@ -1140,12 +1140,14 @@ class RCSBPDB(Webserver):
             Tier 1 - Dataset discovery
             --------------------------
             Search parameters:
-                keywords, authors
+                keywords
+                authors
                 experimental_method: structure determination method,
                     e.g., X-RAY DIFFRACTION or ELECTRON MICROSCOPY.
 
             Pagination:
-                limit (default: 10), start (default: 0)
+                limit (default: 10)
+                start (default: 0)
 
             Examples:
                 {"keywords": "hemoglobin", "limit": 5}
