@@ -204,13 +204,12 @@ def test_initialization_fetches_nothing():
     assert list(d.schemas) == EXPECTED_TABLES
 
 
-def test_params_at_init_are_refused():
-    """DSI() always passes params; a non-empty one must not be silently dropped."""
-    with pytest.raises(ValueError, match="query_artifacts"):
-        Denodo(url="https://example.org", token="t", params={"keywords": "x"})
+def test_params_at_init_are_ignored():
+    """params at init does not raise and fetches nothing; data comes from query_artifacts()."""
+    backend = Denodo(url="https://example.org", token="t", params={"keywords": "x"})
 
     assert REQUESTS == []
-    Denodo(url="https://example.org", token="t", params={})   # DSI's default is fine
+    assert backend.list(collection=True) == []
 
 
 
@@ -409,9 +408,31 @@ def test_find_cell_always_returns_whole_rows(backend):
     assert len(val.value) == len(val.c_name) == len(Denodo.SEARCH_SCHEMA)
 
 
-def test_find_accepts_a_non_string_query(backend):
-    """dsi.search(101) calls all three find methods with the same value."""
-    assert backend.find(101)
+def test_find_cell_casts_non_string_cells(backend):
+    """find_cell() takes only a string and compares it against every column as text."""
+    numeric_cols = [c for c in Denodo.SEARCH_SCHEMA
+                    if isinstance(backend._cache["denodo_search_results"][c][0], int)]
+    assert numeric_cols
+    value = str(backend._cache["denodo_search_results"][numeric_cols[0]][0])
+
+    assert backend.find_cell(value)
+    assert backend.find_cell(101) == []
+
+
+def test_find_row_numbers_are_one_indexed(backend):
+    first = backend.get_table("denodo_search_results", dict_return=True)["name"][0]
+
+    assert backend.find_cell(first)[0].row_num == 1
+    assert backend.find_relation("name", f"== '{first}'")[0].row_num == 1
+
+
+def test_get_table_and_process_artifacts_return_copies(backend):
+    """Changing a returned table must not change the cache."""
+    backend.get_table("denodo_search_results", dict_return=True)["name"][0] = "changed"
+    backend.process_artifacts()["denodo_search_results"]["name"][0] = "changed"
+
+    assert backend._cache["denodo_search_results"]["name"][0] != "changed"
+    assert backend.get_table("denodo_search_results").attrs["table_name"] == "denodo_search_results"
 
 
 def test_find_column_range(backend):

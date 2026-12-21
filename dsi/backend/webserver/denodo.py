@@ -53,6 +53,7 @@ from textwrap import dedent
 from pathlib import Path
 
 from collections import OrderedDict, Counter
+from copy import deepcopy
 from datetime import datetime, UTC
 from urllib.parse import urlparse, parse_qs, urlencode
 from typing import ClassVar  
@@ -367,7 +368,7 @@ def get_token(config=None):
     if missing:
         raise ValueError(
             "Missing OAuth configuration: " + ", ".join(missing) +
-            f". Set them in {CONFIG_PATH} (see save_config) or as "
+            f". Set them in {CONFIG_PATH} or as "
             "environment variables. See the README Configuration section."
         )
 
@@ -580,15 +581,6 @@ class Denodo(Webserver):
         Bearer token is required before the backend can load any data.
         Tokens expire, so a new login may be needed each session.
         """
-        # DSI() always passes params (empty by default). Anything in it would
-        # otherwise be silently ignored, now that init no longer fetches data.
-        if kwargs.pop("params", None):
-            raise ValueError(
-                "Denodo does not fetch data when it is created. Create the "
-                "backend first, then call query_artifacts({...}) "
-                "(or dsi.query({...}, collection=True))."
-            )
-
         # A probe (only_validate=True, no token) must never raise and must
         # never open the OAuth browser popup: dsi.list_backends() does exactly
         # that to ask "is this backend reachable?"
@@ -621,15 +613,15 @@ class Denodo(Webserver):
                 self.server_id = kwargs.get("server_id", 1)
                 self.verify_ssl = kwargs.get("verify_ssl", True)
                 self.validate_error_msg = (
-                    "No base URL configured. Run save_config(base_url=...) or "
-                    "set the DENODO_BASE_URL environment variable."
+                    "No base URL configured. Set the DENODO_BASE_URL "
+                    f"environment variable or base_url in {CONFIG_PATH}."
                 )
                 self._auth_probe = True
                 return
             raise ValueError(
                 "No base URL provided. Pass url=..., set the "
-                "DENODO_BASE_URL environment variable, or run "
-                f"save_config(base_url=...) to store it in {CONFIG_PATH}."
+                "DENODO_BASE_URL environment variable, or set base_url "
+                f"in {CONFIG_PATH}."
             )
 
         parsed = urlparse(base_url)
@@ -1536,12 +1528,14 @@ class Denodo(Webserver):
     # ----------------------------------------------------------------------
     def get_table(self, table_name, dict_return=False, **kwargs):
         """
-        Return one table.
+        Return an independent copy of one table, so changing the result
+        never changes the cache.
 
         `table_name` : str
             Name of a registered table (a key of self.schemas).
         `dict_return` : bool, default False
-            True -> column-oriented OrderedDict; False -> pandas DataFrame.
+            True -> column-oriented OrderedDict; False -> pandas DataFrame
+            with attrs["table_name"] set.
             An empty table still has every column of its schema.
         """
         if table_name not in self.schemas:
@@ -1549,12 +1543,14 @@ class Denodo(Webserver):
                 f"Table '{table_name}' not found. "
                 f"Available tables: {list(self.schemas)}"
             )
-        table = self._cache.get(table_name) or \
+        table = deepcopy(self._cache.get(table_name)) or \
             self._rows_to_table([], self.schemas[table_name])
 
         if dict_return:
             return table
-        return pd.DataFrame(table, columns=self.schemas[table_name])
+        df = pd.DataFrame(table, columns=self.schemas[table_name])
+        df.attrs["table_name"] = table_name
+        return df
 
 
     def list(self, collection=False, **kwargs):
@@ -1563,7 +1559,7 @@ class Denodo(Webserver):
             True -> return the table names; False -> print each table's size.
         """
         table_names = list(self._cache.keys())
-        if collection:
+        if collection or not table_names:
             return table_names
 
         for name in table_names:
@@ -1574,7 +1570,7 @@ class Denodo(Webserver):
         print()
 
 
-    def num_tables(self):
+    def num_tables(self, **kwargs):
         """Print and return the number of loaded tables."""
         count = len(self._cache)
         print(f"Database now has {count} table{'' if count == 1 else 's'}")
@@ -1614,14 +1610,17 @@ class Denodo(Webserver):
             with get_table(), display() or summary(), and list() to see every
             cached table.
 
-            String input: search the cache, no request is made
+            String input: search the cached tables for a value or a relation,
+            no request is made
 
-                matches = backend.query_artifacts("climate")
-                matches = backend.query_artifacts("countEndorsements > 0")
+                matches = backend.query_artifacts("climate")                # value
+                matches = backend.query_artifacts("countEndorsements > 0")  # relation
 
-            A plain string returns the matching rows; a string with an operator
-            (= == != > < >= <= ~ ~~, or a (low, high) range) is a relational
-            query on one column. Both return a list of DSI ValueObjects.
+            A plain string returns every cached row with a cell containing it
+            (case-insensitive; numbers and other values are compared as text).
+            A string with an operator (= == != > < >= <= ~ ~~, or a (low, high)
+            range) is a relational query on one column. Both return a list of
+            DSI ValueObjects; their row numbers are one-indexed.
 
 
             Tier 1: discover views and databases
@@ -1661,14 +1660,27 @@ class Denodo(Webserver):
                 Views that could not be fetched are listed in failed_views.
 
 
+            Other operations
+            ----------------
+                backend.list()                 List cached tables.
+                backend.get_table(name)        Copy of one table as a DataFrame,
+                                               or an OrderedDict with dict_return=True.
+                backend.process_artifacts()    Copy of all cached tables.
+                backend.num_tables()           Print and return the table count.
+                backend.display(name)          Preview a table.
+                backend.summary(name)          Per-column statistics.
+                backend.close()                Clear the cache.
+
+
             Tables and columns
             ------------------
         """) + tables + "\n"
 
 
     def process_artifacts(self, **kwargs):
-        """Return all loaded tables: {table_name: column-oriented OrderedDict}."""
-        return self._cache
+        """Return an independent copy of all loaded tables:
+        {table_name: column-oriented OrderedDict}."""
+        return deepcopy(self._cache)
 
 
 
@@ -1751,6 +1763,7 @@ class Denodo(Webserver):
         if num_rows:
             df = df.head(num_rows)
 
+        df = df.astype(object).where(df.notna(), None)   # NaN -> None, as in rcsbpdb
         df.attrs["max_rows"] = total_rows
         return df
 
@@ -1826,20 +1839,22 @@ class Denodo(Webserver):
 
     def find_cell(self, query_object, **kwargs):
         """
-        Rows with a cell equal to `query_object`, or (for strings) containing
-        it, case-insensitive. One result per matching row: value is the list
-        of the row's values and c_name is every column.
+        Rows with a cell containing the string `query_object`,
+        case-insensitive. Every column is compared, non-string cells as their
+        string form (so "3" matches the number 3). One result per matching
+        row: value is the list of the row's values, c_name is every column,
+        and row_num is one-indexed.
         """
-        is_str = isinstance(query_object, str)
-        query_lower = query_object.lower() if is_str else None
+        if not isinstance(query_object, str) or not query_object.strip():
+            return []
+        query_lower = query_object.lower()
 
         matches = []
         for name, table in self._cache.items():
             cols = list(table.keys())
-            for row_num, values in enumerate(zip(*table.values())):
+            for row_num, values in enumerate(zip(*table.values()), start=1):
                 if not any(
-                    cell == query_object
-                    or (is_str and isinstance(cell, str) and query_lower in cell.lower())
+                    cell is not None and query_lower in str(cell).lower()
                     for cell in values
                 ):
                     continue
@@ -1884,7 +1899,7 @@ class Denodo(Webserver):
                 val = self.ValueObject()
                 val.t_name = name
                 val.c_name = list(df.columns)
-                val.row_num = int(idx)
+                val.row_num = int(idx) + 1   # one-indexed, like find_cell()
                 val.value = row.tolist()
                 val.type = "relation"
                 matches.append(val)
@@ -1990,10 +2005,7 @@ class Denodo(Webserver):
                 print(f"WARNING: No cached values matched the query: {query}")
             return matches
 
-        table_name = self._fetch(dict(query))
-        df = self.get_table(table_name)
-        df.attrs["table_name"] = table_name
-        return df
+        return self.get_table(self._fetch(dict(query)))
 
 
     def ingest_artifacts(self, artifacts, **kwargs) -> None:
