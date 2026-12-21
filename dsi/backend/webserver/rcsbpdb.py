@@ -514,11 +514,46 @@ class RCSBPDB(Webserver):
 
 
     def _validate_params(self, params: dict[str, Any]) -> None:
-        unsupported = set(params.keys()) - self.SUPPORTED_PARAMS
+        """Validate RCSBPDB dictionary-query parameters."""
+        unsupported = set(params) - self.SUPPORTED_PARAMS
+
         if unsupported:
             raise ValueError(
                 f"Unsupported rcsbpdb search params: {sorted(unsupported)}. "
                 f"Supported params: {sorted(self.SUPPORTED_PARAMS)}"
+            )
+
+        search_keys = {
+            "keywords",
+            "authors",
+            "experimental_method",
+        }
+
+        identifier_keys = {
+            "identifiers",
+            "pdb_id",
+            "pdbID",
+            "pdbId",
+            "PDB_ID",
+            "pdbid",
+            "PDBID",
+            "doi",
+            "DOI",
+        }
+
+        pagination_keys = {"limit", "start"}
+
+        has_search = bool(search_keys.intersection(params))
+        has_identifier = bool(identifier_keys.intersection(params))
+
+        if has_identifier and has_search:
+            raise ValueError(
+                "Identifier lookup and search filters must be separate."
+            )
+
+        if has_identifier and pagination_keys.intersection(params):
+            raise ValueError(
+                "Pagination applies only to search queries."
             )
 
 
@@ -1105,7 +1140,9 @@ class RCSBPDB(Webserver):
             Tier 1 - Dataset discovery
             --------------------------
             Search parameters:
-                keywords, authors, experimental_method
+                keywords, authors
+                experimental_method: structure determination method,
+                    e.g., X-RAY DIFFRACTION or ELECTRON MICROSCOPY.
 
             Pagination:
                 limit (default: 10), start (default: 0)
@@ -1129,6 +1166,9 @@ class RCSBPDB(Webserver):
                 {"identifiers": ["1CBS", "10.2210/pdb4hhb/pdb"]}
 
             Identifiers accept single values or lists.
+            Multiple identifier keys can be combined.
+            Tier 1 and Tier 2 parameters cannot be combined.
+
             Returns file metadata and validated download URLs in a
             pdb_resources_<identifiers> table without downloading files.
 
@@ -1149,9 +1189,10 @@ class RCSBPDB(Webserver):
             Returns complete matching rows as DSI ValueObjects with
             one-indexed row numbers, or an empty list if no matches exist.
 
-            Shared dataset_id and raw_metadata columns prefer a unique
-            dataset table. Other unresolved column ambiguities return
-            an empty list with a warning.
+            Relational queries on columns present in multiple cached
+            tables return an empty list, except for dataset_id and
+            raw_metadata, which use the pdb_datasets_<query> table
+            if exactly one matching dataset table exists.
 
             Repeated dictionary queries producing the same table name
             replace that table.

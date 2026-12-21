@@ -343,7 +343,11 @@ class Zenodo(Webserver):
             Tier 1 - Dataset discovery
             --------------------------
             Search parameters:
-                keywords, q, communities, resource_type, access_right
+                keywords
+                q: search expression using Boolean operators or metadata fields.
+                communities: Zenodo community identifier.
+                resource_type: record type, e.g., dataset, publication, software.
+                access_right: access level, e.g., open, restricted, closed.
 
             Pagination and sorting:
                 limit, size, page, sort (default limit: 25)
@@ -352,6 +356,9 @@ class Zenodo(Webserver):
                 {"keywords": "climate", "limit": 5}
                 {"q": "climate AND wildfire"}
                 {"q": 'doi:"10.5281/zenodo.16537543"'}
+
+            Use either keywords or q, not both.
+            Multiple search filters are combined using AND.
 
             Returns dataset metadata in the datasets table.
             Resource counts represent advertised files without URL validation.
@@ -368,8 +375,7 @@ class Zenodo(Webserver):
 
             Identifiers accept single values or lists.
             Use either record_id or doi, not both.
-            Identifier lookups cannot include search or pagination parameters
-            or sorting.
+            Tier 1 and Tier 2 parameters cannot be combined.
 
             Returns file metadata and validated download URLs in the
             resources table without downloading files.
@@ -386,8 +392,9 @@ class Zenodo(Webserver):
             Returns complete matching rows as DSI ValueObjects with
             one-indexed row numbers, or an empty list if no matches exist.
 
-            Shared dataset_id and raw_metadata columns prefer the datasets
-            table. Other ambiguous columns return an empty list with a warning.
+            Relational queries on columns present in multiple cached
+            tables return an empty list, except for dataset_id and
+            raw_metadata, which use the datasets table.
 
             Repeated dictionary queries replace the corresponding cached table.
         """).strip()

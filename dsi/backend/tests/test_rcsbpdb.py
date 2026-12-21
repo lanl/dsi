@@ -1586,3 +1586,108 @@ def test_find_relation_uses_normalized_query_warning(
         "WARNING: Could not find any rows where "
         "score >= '100' in this cache."
     )
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        {"keywords": "hemoglobin", "pdb_id": "1CBS"},
+        {"authors": "Smith", "doi": "10.2210/pdb4hhb/pdb"},
+        {"experimental_method": "X-RAY DIFFRACTION",
+         "identifiers": ["1CBS"]},
+        {"keywords": "hemoglobin", "pdbID": "1CBS"},
+        {"keywords": "hemoglobin", "pdbId": "1CBS"},
+        {"keywords": "hemoglobin", "PDB_ID": "1CBS"},
+        {"keywords": "hemoglobin", "pdbid": "1CBS"},
+        {"keywords": "hemoglobin", "PDBID": "1CBS"},
+        {"keywords": "hemoglobin", "DOI": "10.2210/pdb4hhb/pdb"},
+    ],
+)
+def test_query_artifacts_rejects_mixed_tiers(
+    backend, monkeypatch, query
+):
+    discovery = Mock()
+    selected_entries = Mock()
+
+    monkeypatch.setattr(backend, "_query_discovery", discovery)
+    monkeypatch.setattr(
+        backend, "_query_selected_entries", selected_entries
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Identifier lookup and search filters must be separate",
+    ):
+        backend.query_artifacts(query)
+
+    discovery.assert_not_called()
+    selected_entries.assert_not_called()
+
+    assert backend._cache == OrderedDict()
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        {"pdb_id": "1CBS", "limit": 5},
+        {"pdb_id": "1CBS", "start": 0},
+        {"doi": "10.2210/pdb4hhb/pdb", "limit": 10},
+        {"identifiers": ["1CBS", "4HHB"], "start": 5},
+    ],
+)
+def test_query_artifacts_rejects_tier2_pagination(
+    backend, query
+):
+    with pytest.raises(
+        ValueError,
+        match="Pagination applies only to search queries",
+    ):
+        backend.query_artifacts(query)
+
+    assert backend._cache == OrderedDict()
+
+
+def test_query_artifacts_accepts_combined_tier1_filters(
+    backend, monkeypatch
+):
+    search = Mock(wraps=backend._post_json)
+
+    monkeypatch.setattr(backend, "_post_json", search)
+
+    result = backend.query_artifacts({
+        "keywords": "hemoglobin",
+        "authors": "Example Author",
+        "experimental_method": "X-RAY DIFFRACTION",
+        "limit": 2,
+    })
+
+    assert isinstance(result, pd.DataFrame)
+    assert list(result.columns) == RCSBPDB.DATASET_SCHEMA
+
+    search.assert_called_once()
+
+    _, payload = search.call_args.args
+
+    query_node = payload["query"]
+
+    assert query_node["type"] == "group"
+    assert query_node["logical_operator"] == "and"
+    assert len(query_node["nodes"]) == 3
+
+
+def test_query_artifacts_accepts_combined_tier2_identifiers(
+    backend,
+):
+    result = backend.query_artifacts({
+        "pdb_id": "1CBS",
+        "doi": "10.2210/pdb4hhb/pdb",
+    })
+
+    assert isinstance(result, pd.DataFrame)
+    assert list(result.columns) == RCSBPDB.RESOURCE_SCHEMA
+
+    assert set(result["dataset_id"]) == {"1CBS", "4HHB"}
+
+    assert result.attrs["table_name"] == "pdb_resources_1cbs_4hhb"
+
+
